@@ -138,8 +138,10 @@ All 5 endpoints of all 8 pilot plants are polled, including the MMF feeds of MAL
 
 ### Default schedules (editable under Schedules)
 
-MMF every 5 min · rolling every 15 min · day-ahead at 10:05, then hourly to 23:05 · week-ahead on
-Wednesday at 12:35, then hourly · four-months-ahead from the 25th to the 1st at 00:05.
+GSO's retrieval requirement, Malaysia time: rolling every 15 min · day-ahead daily at 10:00 ·
+week-ahead every Wednesday at 12:30 · four-months-ahead at 00:00 on the 25th of each month · MMF every 15 min.
+Each retrieval keeps its retries, so a plant that publishes a little late is still caught. Databases that still
+had the earlier rev5 defaults are moved to these times on start; schedules an admin changed are left alone.
 Deadlines: day-ahead daily by 10:00 · week-ahead Wednesday by 12:30 · four-months-ahead by the 25th.
 
 ## Conventions

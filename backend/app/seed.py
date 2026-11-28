@@ -25,14 +25,23 @@ CAT_NAMES = {"rolling": "Rolling", "dayahead": "Day-ahead", "weekahead": "Week-a
              "fourmonthsahead": "4-months", "mmf": "MMF"}
 MMF_PATH = "mmf/live"  # as served by the pilot host; rev5 says live/mmf
 
-# rev5 defaults. Admins edit these in the dashboard; they are only seeded once.
+# GSO's retrieval requirement (28 Nov 2026), Malaysia time. Admins edit these in the dashboard; they
+# are only seeded once. Retries catch a plant that publishes a little late.
 DEFAULT_SCHEDULES = [
-    dict(category="mmf", kind="interval", interval_minutes=5, timeout_s=30, retries=1, retry_backoff_s=10, jitter_s=20),
-    dict(category="rolling", kind="interval", interval_minutes=15, timeout_s=60, retries=2, retry_backoff_s=20, jitter_s=30),
-    dict(category="dayahead", kind="cron", cron="5 10-23 * * *", timeout_s=60, retries=2, retry_backoff_s=60, jitter_s=60),
-    dict(category="weekahead", kind="cron", cron="35 12-23 * * 3", timeout_s=90, retries=2, retry_backoff_s=60, jitter_s=60),
-    dict(category="fourmonthsahead", kind="cron", cron="5 0 25-31,1 * *", timeout_s=180, retries=3, retry_backoff_s=120, jitter_s=120),
+    dict(category="rolling", kind="cron", cron="*/15 * * * *", timeout_s=60, retries=2, retry_backoff_s=20, jitter_s=30),
+    dict(category="dayahead", kind="cron", cron="0 10 * * *", timeout_s=60, retries=2, retry_backoff_s=60, jitter_s=60),
+    dict(category="weekahead", kind="cron", cron="30 12 * * 3", timeout_s=90, retries=2, retry_backoff_s=60, jitter_s=60),
+    dict(category="fourmonthsahead", kind="cron", cron="0 0 25 * *", timeout_s=180, retries=3, retry_backoff_s=120, jitter_s=120),
+    dict(category="mmf", kind="cron", cron="*/15 * * * *", timeout_s=30, retries=1, retry_backoff_s=10, jitter_s=20),
 ]
+DEFAULT_SUFFIX = "(GSO requirement)"
+# The earlier rev5 defaults. A seeded default still on exactly these times is moved to the requirement;
+# one an admin has changed (other times, plants or APIs) is left alone. Retry settings are never touched.
+OLD_DEFAULT_SUFFIX = "(rev5 default)"
+OLD_DEFAULT_TIMES = {
+    "mmf": ("interval", 5, None), "rolling": ("interval", 15, None), "dayahead": ("cron", None, "5 10-23 * * *"),
+    "weekahead": ("cron", None, "35 12-23 * * 3"), "fourmonthsahead": ("cron", None, "5 0 25-31,1 * *"),
+}
 DEFAULT_DEADLINES = [
     dict(category="dayahead", period="daily", due_time=time(10, 0)),
     dict(category="weekahead", period="weekly", weekday=2, due_time=time(12, 30)),
@@ -178,7 +187,7 @@ async def seed():
                         {"n": OLD_MMF_SKIP_NOTE})
 
         if not (await s.execute(select(PollSchedule))).first():
-            s.add_all(PollSchedule(name=f"{CAT_NAMES[d['category']]} (rev5 default)", plant_ids=None,
+            s.add_all(PollSchedule(name=f"{CAT_NAMES[d['category']]} {DEFAULT_SUFFIX}", plant_ids=None,
                                    categories=[d["category"]], enabled=True, updated_at=now_local(),
                                    **{k: v for k, v in d.items() if k != "category"}) for d in DEFAULT_SCHEDULES)
         # Schedules carried over from before names existed.
@@ -188,7 +197,30 @@ async def seed():
                 mn = (await s.execute(select(Plant.mnemonic).where(Plant.id.in_(sc.plant_ids)))).scalars().all()
                 sc.name = f"{cats} for {', '.join(m.upper() for m in mn)}"[:120]
             else:
-                sc.name = f"{cats} (rev5 default)"
+                sc.name = f"{cats} (default)"
+        await upgrade_default_schedules(s)
         if not (await s.execute(select(ComplianceDeadline))).first():
             s.add_all(ComplianceDeadline(plant_id=None, **d) for d in DEFAULT_DEADLINES)
         await s.commit()
+
+
+async def upgrade_default_schedules(s) -> int:
+    """Move seeded rev5-default schedules that nobody has changed to GSO's requirement. Returns how many."""
+    new = {d["category"]: d for d in DEFAULT_SCHEDULES}
+    rows = (await s.execute(select(PollSchedule).where(PollSchedule.name.like(f"% {OLD_DEFAULT_SUFFIX}")))).scalars().all()
+    moved = 0
+    for sc in rows:
+        cat = (sc.categories or [None])[0]
+        if sc.plant_ids is not None or len(sc.categories or []) != 1 or cat not in OLD_DEFAULT_TIMES:
+            continue
+        kind, minutes, cron = OLD_DEFAULT_TIMES[cat]
+        untouched = (sc.kind == kind and (sc.interval_minutes if kind == "interval" else None) == minutes
+                     and (sc.cron if kind == "cron" else None) == cron
+                     and sc.window_start is None and sc.window_end is None)
+        if not untouched:
+            continue
+        sc.kind, sc.cron, sc.interval_minutes = new[cat]["kind"], new[cat]["cron"], None
+        sc.name = f"{CAT_NAMES[cat]} {DEFAULT_SUFFIX}"
+        sc.updated_at = now_local()
+        moved += 1
+    return moved

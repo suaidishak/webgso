@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, CAT_LABEL, CATS, fmt, User } from "../api";
 import Icon, { Skeleton, Spinner } from "../Icon";
+import { describeCron } from "../cron";
 import { Pager, PlantPicker, plantsLabel, regionsOf, useDebounced, usePlantIndex } from "../components";
 import type { RecipientList } from "./Recipients";
 
@@ -172,7 +173,7 @@ type CoverageRow = { plant: string; name: string; region: string | null; status:
 const apisLabel = (c: string[] | null) => !c ? "All APIs" : c.map(x => CAT_LABEL[x] || x).join(", ");
 const whenLabel = (s: Schedule) => s.kind === "interval"
   ? `Every ${s.interval_minutes} min${s.window_start || s.window_end ? `, ${(s.window_start || "00:00").slice(0, 5)}–${(s.window_end || "23:59").slice(0, 5)}` : ""}`
-  : s.cron || "";
+  : describeCron(s.cron) ? `${describeCron(s.cron)} (${s.cron})` : s.cron || "";
 
 /** "All APIs" or a set of API chips. An empty selection means all APIs. */
 export function ApiPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
@@ -253,7 +254,9 @@ function ScheduleEditor({ start, lists, onClose, onSaved }: { start: Partial<Sch
             </div>
           ) : (
             <label className="field"><span>Cron (minute hour day month weekday)</span>
-              <input className="mono" value={f.cron} placeholder="5 10-23 * * *" onChange={e => set("cron", e.target.value)} /></label>
+              <input className="mono" value={f.cron} placeholder="0 10 * * *" onChange={e => set("cron", e.target.value)} />
+              {f.cron?.trim() && <span className={`small ${describeCron(f.cron) ? "muted" : "amber-text"}`} aria-live="polite">
+                {describeCron(f.cron) || "Can't read this as a time in plain English. Check it is minute hour day month weekday."}</span>}</label>
           )}
           <div className="row2">
             <label className="field"><span>Timeout (s)</span><input type="number" min={5} max={600} value={f.timeout_s} onChange={e => set("timeout_s", e.target.value)} /></label>
@@ -426,7 +429,8 @@ export function AdminSchedules() {
         <button className="push-right" onClick={() => setEditing({ ...BLANK })}><Icon name="plus" />New schedule</button>
       </div>
       <p className="muted small">When GSO retrieves each API from each plant. Changes take effect on the scheduler's next tick (within 30 s), no redeploy.
-        Times are Malaysia time. Cron is minute hour day month weekday, for example <code>5 10-23 * * *</code> = 10:05, then hourly until 23:05.</p>
+        Times are Malaysia time. Cron is minute hour day month weekday, for example <code>0 10 * * *</code> = 10:00 every day,
+        <code>30 12 * * 3</code> = 12:30 every Wednesday, <code>*/15 * * * *</code> = every 15 minutes. Each cron is described in plain English beside it.</p>
 
       <details className="card precedence" open>
         <summary><b>When schedules overlap</b> <span className="muted small">the most specific schedule governs each plant and API</span></summary>
@@ -460,7 +464,9 @@ export function AdminSchedules() {
                 : !s.plants.length ? <span className="badge amber">No plants</span>
                 : <span title={s.plants.map(m => m.toUpperCase()).join(", ")}>{plantsLabel(s.plants)}{s.plants.length > 1 && <span className="badge">{s.plants.length}</span>}</span>}</td>
               <td>{s.categories === null ? <span className="muted">All APIs</span> : apisLabel(s.categories)}</td>
-              <td className={s.kind === "cron" ? "mono small" : ""}>{whenLabel(s)}</td>
+              <td>{s.kind === "cron"
+                ? <><span className="mono small">{s.cron}</span>{describeCron(s.cron) && <div className="small muted">{describeCron(s.cron)}</div>}</>
+                : whenLabel(s)}</td>
               <td className="small nowrap">{s.retries} · {s.timeout_s} s</td>
               <td className="small nowrap">{s.valid_from || s.valid_to ? `${s.valid_from || "…"} to ${s.valid_to || "…"}` : <span className="muted">Always</span>}</td>
               <td>{status(s)}</td>

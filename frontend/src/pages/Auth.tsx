@@ -56,6 +56,7 @@ export function Login({ onLogin, notice = "" }: { onLogin: () => void; notice?: 
         {err && <div className="error" role="alert">{err}</div>}
         <button disabled={busy}>{busy ? <><Spinner />Signing in…</> : "Sign in"}</button>
         <p className="muted small">No account? <a href="#/register">Register</a>. SAE Malaysia approves new accounts.</p>
+        <p className="muted small">Version 1.1 · 28 Nov 2026</p>
       </form>
     </AuthShell>
   );

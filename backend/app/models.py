@@ -110,6 +110,13 @@ class DataQualityRule(Base):
     enabled: Mapped[bool] = mapped_column(Boolean)
 
 
+class FixedQualityRuleDetails(Base):
+    __tablename__ = "fixed_quality_rule_details"
+    code: Mapped[str] = mapped_column(String(60), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text)
+
+
 # ---------------------------------------------------------------- plants
 class Plant(Base):
     __tablename__ = "plant"

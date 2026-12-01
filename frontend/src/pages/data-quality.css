@@ -113,6 +113,9 @@ button.dq-close { padding-inline: 8px; }
 .dq-fields .field > span, .dq-checks legend { font-weight: 630; }
 .dq-fields .field :is(input, select, textarea) { min-height: 37px; }
 .dq-fields textarea { resize: vertical; }
+.dq-fixed-detail { padding: 10px 12px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line); }
+.dq-fixed-detail p { margin: 0; }
+.dq-fixed-detail p + p { margin-block-start: 5px; }
 .dq-full { grid-column: 1 / -1; }
 .dq-checks { min-width: 0; margin: 0; padding: 8px 12px 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); }
 .dq-checks legend { padding-inline: 5px; }

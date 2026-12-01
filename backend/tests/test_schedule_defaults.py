@@ -29,7 +29,7 @@ def _old(cat, kind, minutes=None, cron=None, **kw):
 
 def test_requirement_times():
     by = {d["category"]: d["cron"] for d in DEFAULT_SCHEDULES}
-    assert by == {"rolling": "*/15 * * * *", "dayahead": "0 10 * * *", "weekahead": "30 12 * * 3",
+    assert by == {"rolling": "0 8 * * *", "dayahead": "0 10 * * *", "weekahead": "30 12 * * 3",
                   "fourmonthsahead": "0 0 25 * *", "mmf": "*/15 * * * *"}
     for c in by.values():
         assert croniter.is_valid(c)
@@ -37,7 +37,7 @@ def test_requirement_times():
     assert last_due(PollSchedule(kind="cron", cron=by["dayahead"]), now) == datetime(2026, 11, 28, 10, 0)
     assert last_due(PollSchedule(kind="cron", cron=by["weekahead"]), now) == datetime(2026, 11, 25, 12, 30)
     assert last_due(PollSchedule(kind="cron", cron=by["fourmonthsahead"]), now) == datetime(2026, 11, 25, 0, 0)
-    assert last_due(PollSchedule(kind="cron", cron=by["rolling"]), now) == datetime(2026, 11, 28, 13, 0)
+    assert last_due(PollSchedule(kind="cron", cron=by["rolling"]), now) == datetime(2026, 11, 28, 8, 0)
 
 
 def test_untouched_defaults_move_and_keep_retries():
@@ -60,3 +60,26 @@ def test_changed_defaults_are_left_alone():
     assert asyncio.run(upgrade_default_schedules(_Session(rows))) == 0
     assert edited_time.cron == "0 11 * * *" and edited_time.name == "Day-ahead (rev5 default)"
     assert windowed.kind == "interval" and some_plants.interval_minutes == 15
+
+
+def _gso(cat, cron, **kw):
+    names = {"rolling": "Rolling", "mmf": "MMF"}
+    return PollSchedule(name=f"{names[cat]} (GSO requirement)", plant_ids=None, categories=[cat], kind="cron", cron=cron,
+                        window_start=None, window_end=None, updated_by=None, report_from_midnight=False, **kw)
+
+
+def test_rolling_every_15_min_moves_to_daily_0800_with_report_from_midnight():
+    rolling, mmf = _gso("rolling", "*/15 * * * *"), _gso("mmf", "*/15 * * * *")
+    assert asyncio.run(upgrade_default_schedules(_Session([rolling, mmf]))) == 1
+    assert (rolling.cron, rolling.report_from_midnight) == ("0 8 * * *", True)
+    assert (mmf.cron, mmf.report_from_midnight) == ("*/15 * * * *", False)
+    old = _old("rolling", "interval", 15)  # the older rev5 default goes straight to the new time
+    asyncio.run(upgrade_default_schedules(_Session([old])))
+    assert (old.cron, old.report_from_midnight) == ("0 8 * * *", True)
+
+
+def test_rolling_saved_by_an_admin_stays():
+    saved = _gso("rolling", "*/15 * * * *")
+    saved.updated_by = 1
+    assert asyncio.run(upgrade_default_schedules(_Session([saved]))) == 0
+    assert (saved.cron, saved.report_from_midnight) == ("*/15 * * * *", False)

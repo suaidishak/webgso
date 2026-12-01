@@ -187,7 +187,7 @@ type Schedule = {
   interval_minutes: number | null; window_start: string | null; window_end: string | null; cron: string | null;
   enabled: boolean; timeout_s: number; retries: number; retry_backoff_s: number; jitter_s: number;
   valid_from: string | null; valid_to: string | null; next_runs: string[]; in_force: boolean; priority: number;
-  governs: number; matches: number; recipient_list_ids: number[] | null;
+  governs: number; matches: number; recipient_list_ids: number[] | null; report_from_midnight: boolean;
 };
 type Cell = { state: "scheduled" | "none" | "endpoint_off" | "no_endpoint" | "not_live"; schedule_id: number | null; also: number[]; off_reason: string | null };
 type CoverageRow = { plant: string; name: string; region: string | null; status: string; cells: Record<string, Cell> };
@@ -215,7 +215,7 @@ export function ApiPicker({ value, onChange }: { value: string[]; onChange: (v: 
 }
 
 const BLANK: Partial<Schedule> = { name: "", plants: null, categories: null, kind: "interval", interval_minutes: 15, cron: "",
-  window_start: null, window_end: null, enabled: true, timeout_s: 60, retries: 2, retry_backoff_s: 20, jitter_s: 20, valid_from: null, valid_to: null, recipient_list_ids: null };
+  window_start: null, window_end: null, enabled: true, timeout_s: 60, retries: 2, retry_backoff_s: 20, jitter_s: 20, valid_from: null, valid_to: null, recipient_list_ids: null, report_from_midnight: false };
 
 /** Recipient lists as toggle chips (code and name). */
 function ListPicker({ lists, value, onChange }: { lists: RecipientList[]; value: number[]; onChange: (v: number[]) => void }) {
@@ -247,7 +247,8 @@ function ScheduleEditor({ start, lists, onClose, onSaved }: { start: Partial<Sch
       interval_minutes: f.kind === "interval" ? Number(f.interval_minutes) : null, cron: f.kind === "cron" ? f.cron : null,
       window_start: f.kind === "interval" && f.window_start ? f.window_start : null, window_end: f.kind === "interval" && f.window_end ? f.window_end : null,
       enabled: f.enabled, timeout_s: Number(f.timeout_s), retries: Number(f.retries), retry_backoff_s: Number(f.retry_backoff_s),
-      jitter_s: Number(f.jitter_s), valid_from: f.valid_from || null, valid_to: f.valid_to || null, recipient_list_ids: listIds };
+      jitter_s: Number(f.jitter_s), valid_from: f.valid_from || null, valid_to: f.valid_to || null, recipient_list_ids: listIds,
+      report_from_midnight: !!f.report_from_midnight && (!cats.length || cats.includes("rolling")) };
     try {
       await api(f.id ? `/admin/schedules/${f.id}` : "/admin/schedules", { method: f.id ? "PUT" : "POST", body });
       onSaved();
@@ -296,6 +297,10 @@ function ScheduleEditor({ start, lists, onClose, onSaved }: { start: Partial<Sch
             <ListPicker lists={lists} value={listIds} onChange={v => set("recipient_list_ids", v)} />
             {listIds.length > 0 && f.kind === "interval" && Number(f.interval_minutes) < 60 &&
               <span className="small amber-text">This schedule runs every {f.interval_minutes} min, so each list gets an email every {f.interval_minutes} min.</span>}</div>
+          {(!cats.length || cats.includes("rolling")) && (
+            <label className="toggle wide"><input type="checkbox" checked={!!f.report_from_midnight} onChange={e => set("report_from_midnight", e.target.checked)} />
+              Rolling report from 00:00 <span className="small muted">· adds 00:00 up to the retrieval time from Rolling data already stored (normally the same time yesterday); slots with nothing stored are left blank and highlighted</span></label>
+          )}
           <label className="toggle wide"><input type="checkbox" checked={f.enabled} onChange={e => set("enabled", e.target.checked)} /> Schedule on</label>
         </div>
         <p className="small muted">Covers {specific} and {cats.length ? cats.map(c => CAT_LABEL[c]).join(", ") : "all APIs"}.

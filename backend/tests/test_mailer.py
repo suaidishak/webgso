@@ -92,3 +92,10 @@ def test_message_has_html_and_xlsx_attachment():
     assert msg["To"] == "a@example.com, b@example.com"
     parts = [p.get_content_type() for p in msg.walk()]
     assert "text/html" in parts and "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" in parts
+
+
+def test_compose_lists_missing_earlier_hours():
+    rl = RecipientList(code="RL-001", name="GSO Ops")
+    sm = CatSummary("rolling", plants=2, valid=2, earlier_missing=33)
+    subject, text_body, _ = compose("Rolling (GSO requirement)", datetime(2026, 12, 1, 8, 0), rl, [sm], "http://x/#/")
+    assert subject.endswith(", 1 issue") and "33 earlier-hours cell(s)" in text_body

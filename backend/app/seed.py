@@ -28,7 +28,9 @@ MMF_PATH = "mmf/live"  # as served by the pilot host; rev5 says live/mmf
 # GSO's retrieval requirement (28 Nov 2026), Malaysia time. Admins edit these in the dashboard; they
 # are only seeded once. Retries catch a plant that publishes a little late.
 DEFAULT_SCHEDULES = [
-    dict(category="rolling", kind="cron", cron="*/15 * * * *", timeout_s=60, retries=2, retry_backoff_s=20, jitter_s=30),
+    # 1 Dec 2026: Rolling once a day at 08:00; its report also covers 00:00 to 08:00 from earlier data.
+    dict(category="rolling", kind="cron", cron="0 8 * * *", timeout_s=60, retries=2, retry_backoff_s=20, jitter_s=30,
+         report_from_midnight=True),
     dict(category="dayahead", kind="cron", cron="0 10 * * *", timeout_s=60, retries=2, retry_backoff_s=60, jitter_s=60),
     dict(category="weekahead", kind="cron", cron="30 12 * * 3", timeout_s=90, retries=2, retry_backoff_s=60, jitter_s=60),
     dict(category="fourmonthsahead", kind="cron", cron="0 0 25 * *", timeout_s=180, retries=3, retry_backoff_s=120, jitter_s=120),
@@ -42,6 +44,9 @@ OLD_DEFAULT_TIMES = {
     "mmf": ("interval", 5, None), "rolling": ("interval", 15, None), "dayahead": ("cron", None, "5 10-23 * * *"),
     "weekahead": ("cron", None, "35 12-23 * * 3"), "fourmonthsahead": ("cron", None, "5 0 25-31,1 * *"),
 }
+# The GSO requirement's first Rolling time. A seeded Rolling schedule still on it that no admin has saved
+# moves to daily 08:00 with the report from 00:00 (1 Dec 2026).
+OLD_ROLLING_CRON = "*/15 * * * *"
 DEFAULT_DEADLINES = [
     dict(category="dayahead", period="daily", due_time=time(10, 0)),
     dict(category="weekahead", period="weekly", weekday=2, due_time=time(12, 30)),
@@ -120,6 +125,8 @@ UPGRADES = [
     "UPDATE app_user SET role = 'super_admin' WHERE role = 'gso_admin'",
     "UPDATE app_user SET role = 'gso' WHERE role = 'gso_user'",
     "UPDATE app_user SET role = 'plant_user' WHERE role = 'lss_user'",
+    # 1 Dec 2026: the Rolling report can cover 00:00 up to the retrieval from earlier stored data.
+    "ALTER TABLE poll_schedule ADD COLUMN IF NOT EXISTS report_from_midnight BOOLEAN NOT NULL DEFAULT false",
 ]
 
 
@@ -220,7 +227,15 @@ async def upgrade_default_schedules(s) -> int:
         if not untouched:
             continue
         sc.kind, sc.cron, sc.interval_minutes = new[cat]["kind"], new[cat]["cron"], None
+        sc.report_from_midnight = new[cat].get("report_from_midnight", False)
         sc.name = f"{CAT_NAMES[cat]} {DEFAULT_SUFFIX}"
         sc.updated_at = now_local()
         moved += 1
+    # Rolling every 15 minutes -> daily 08:00 with the report from 00:00, unless an admin has saved it.
+    rolling = new["rolling"]
+    for sc in (await s.execute(select(PollSchedule).where(PollSchedule.name == f"{CAT_NAMES['rolling']} {DEFAULT_SUFFIX}"))).scalars().all():
+        if (sc.name == f"{CAT_NAMES['rolling']} {DEFAULT_SUFFIX}" and sc.updated_by is None and sc.plant_ids is None and sc.categories == ["rolling"] and sc.kind == "cron"
+                and sc.cron == OLD_ROLLING_CRON and sc.window_start is None and sc.window_end is None):
+            sc.cron, sc.report_from_midnight, sc.updated_at = rolling["cron"], True, now_local()
+            moved += 1
     return moved

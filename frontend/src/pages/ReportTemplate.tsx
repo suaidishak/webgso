@@ -11,13 +11,13 @@ import { Pager } from "../components";
 type TSheet = {
   name: string; title: string; info_headers: string[]; info_values: string[]; generated: string; records: number;
   freeze_cols: number; note: string | null; columns: SheetCol[]; rows: Record<string, any>[];
-  replaced: [number, number][]; replaced_total: number;
+  replaced: [number, number][]; replaced_total: number; replaced_note: string | null;
 };
 type TPage = { category: string; sheets: { name: string; records: number }[]; sheet: TSheet; total: number };
 
 const IV_KEY = "gso_tpl_opts";
-function loadOpts(): { fc: number; mmf: number; source: string } {
-  const defaults = { fc: 15, mmf: MMF_REPORT_INTERVALS[0], source: "station" };
+function loadOpts(): { fc: number; mmf: number; source: string; earlier: boolean } {
+  const defaults = { fc: 15, mmf: MMF_REPORT_INTERVALS[0], source: "station", earlier: true };
   try {
     const opts = { ...defaults, ...JSON.parse(localStorage.getItem(IV_KEY) || "{}") };
     return { ...opts, mmf: MMF_REPORT_INTERVALS.includes(opts.mmf) ? opts.mmf : defaults.mmf };
@@ -26,13 +26,14 @@ function loadOpts(): { fc: number; mmf: number; source: string } {
 
 export default function ReportTemplate({ query: baseQuery, category, fileHint }: { query: string; category: string; fileHint: string }) {
   const isMmf = category === "mmf";
+  const isRolling = category === "rolling";
   const [opts, setOpts] = useState(loadOpts);
   const setOpt = (patch: Partial<typeof opts>) => setOpts(o => {
     const n = { ...o, ...patch };
     try { localStorage.setItem(IV_KEY, JSON.stringify(n)); } catch { /* ignore */ }
     return n;
   });
-  const query = `${baseQuery}&interval=${isMmf ? opts.mmf : opts.fc}${isMmf ? `&source=${opts.source}` : ""}`;
+  const query = `${baseQuery}&interval=${isMmf ? opts.mmf : opts.fc}${isMmf ? `&source=${opts.source}` : ""}${isRolling && opts.earlier ? "&earlier=true" : ""}`;
   const [sheet, setSheet] = useState(0);
   const [offset, setOffset] = useState(0);
   const [limit, setLimit] = useState(200);
@@ -79,6 +80,11 @@ export default function ReportTemplate({ query: baseQuery, category, fileHint }:
             </div>
           </div>
         )}
+        {isRolling && (
+          <label className="toggle" title="Adds 00:00 up to each retrieval from Rolling data already stored, normally the same time yesterday">
+            <input type="checkbox" checked={opts.earlier} onChange={e => setOpt({ earlier: e.target.checked })} /> Include earlier hours from 00:00
+          </label>
+        )}
         <span className="muted small report-count" role="status">
           {loading ? <><Spinner /> Loading…</> : sh ? <>{d!.sheets.length > 1 ? `${d!.sheets.length} sheets · ` : ""}{sh.records.toLocaleString()} record(s) on this sheet</> : null}
         </span>
@@ -97,7 +103,8 @@ export default function ReportTemplate({ query: baseQuery, category, fileHint }:
           </div>
           <div className="tpl-gen"><span>{sh.generated}</span><span>{sh.records.toLocaleString()} record(s)</span>
             {sh.replaced_total > 0 && <span className="tpl-key"><i className="tpl-swatch" aria-hidden="true" />
-              {sh.replaced_total.toLocaleString()} cell(s) had no reading and show 0 (see Anomaly Report)</span>}
+              {sh.replaced_note ? `${sh.replaced_total.toLocaleString()} cell(s) had no earlier Rolling data and are left blank (see Anomaly Report)`
+                : `${sh.replaced_total.toLocaleString()} cell(s) had no reading and show 0 (see Anomaly Report)`}</span>}
             {sh.note && <b className="bad">{sh.note}</b>}</div>
           {sh.records === 0 ? (
             <div className="card empty"><p className="muted">No submissions match these filters. Try a wider retrieval time or more plants.</p></div>

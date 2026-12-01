@@ -405,7 +405,7 @@ async def export_csv(f: Filters = Depends(filters), user: AppUser = Depends(curr
 
 # ---------------------------------------------------------------- client templates
 async def _template_sheets(f: Filters, user: AppUser, s: AsyncSession, interval: int | None,
-                           source: str) -> tuple[str, list[ct.TSheet]]:
+                           source: str, earlier: bool = False) -> tuple[str, list[ct.TSheet]]:
     """The client's template for the chosen API: the DDQ layout for a forecast API, the MMF workbook for MMF."""
     category = f.categories[0] if len(f.categories) == 1 else "dayahead"
     scoped = bool(f.run or f.attempt)  # only the plants in that run or submission
@@ -429,7 +429,7 @@ async def _template_sheets(f: Filters, user: AppUser, s: AsyncSession, interval:
     if f.run:  # a Retrieve now run reads like one scheduled submission, at the minute it started
         run = await s.get(PollRun, f.run)
         at = run.started_at.replace(second=0, microsecond=0) if run else None
-    return category, await ct.forecast_template(s, cte, params, category, f.latest, iv, at, scoped)
+    return category, await ct.forecast_template(s, cte, params, category, f.latest, iv, at, scoped, earlier)
 
 
 def _sheet_out(sh: ct.TSheet, offset: int = 0, limit: int | None = None) -> dict:
@@ -441,15 +441,17 @@ def _sheet_out(sh: ct.TSheet, offset: int = 0, limit: int | None = None) -> dict
             "generated": sh.generated, "records": sh.records, "freeze_cols": sh.freeze_cols, "note": sh.note,
             "columns": [{"key": k, "label": c.label, "type": c.type, "hint": c.hint} for k, c in zip(keys, sh.columns)],
             "rows": [dict(zip(keys, r)) for r in rows], "replaced": replaced,
-            "replaced_total": len(sh.replaced)}
+            "replaced_total": len(sh.replaced), "replaced_note": sh.replaced_note}
 
 
 @router.get("/template")
 async def template(f: Filters = Depends(filters), sheet: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=2000),
                    offset: int = Query(0, ge=0), interval: int | None = None, source: str = "station",
-                   user: AppUser = Depends(current_user), s: AsyncSession = Depends(get_session)):
-    """One sheet of the client's template, one page of its rows, plus the list of sheets (workbook tabs)."""
-    category, sheets = await _template_sheets(f, user, s, interval, source)
+                   earlier: bool = False, user: AppUser = Depends(current_user),
+                   s: AsyncSession = Depends(get_session)):
+    """One sheet of the client's template, one page of its rows, plus the list of sheets (workbook tabs).
+    earlier=true (Rolling) adds 00:00 up to each submission from earlier stored data."""
+    category, sheets = await _template_sheets(f, user, s, interval, source, earlier)
     sh = sheets[min(sheet, len(sheets) - 1)]
     return {"category": category, "sheets": [{"name": x.name, "records": x.records} for x in sheets],
             "sheet": _sheet_out(sh, offset, limit), "total": sh.records}
@@ -457,14 +459,16 @@ async def template(f: Filters = Depends(filters), sheet: int = Query(0, ge=0), l
 
 @router.get("/template.xlsx")
 async def template_xlsx(f: Filters = Depends(filters), interval: int | None = None, source: str = "station",
-                        user: AppUser = Depends(current_user), s: AsyncSession = Depends(get_session)):
+                        earlier: bool = False, user: AppUser = Depends(current_user),
+                        s: AsyncSession = Depends(get_session)):
     """The client's template as an Excel workbook (the spreadsheet download)."""
-    category, sheets = await _template_sheets(f, user, s, interval, source)
+    category, sheets = await _template_sheets(f, user, s, interval, source, earlier)
     if category == "mmf":
         first = f.start.strftime("%Y%m%d-%H%M") if f.start else now_local().strftime("%Y%m%d-%H%M")
         name = f"LSS-MMF-Data-{first}.xlsx"
     else:
-        sub = sheets[0].rows[0][0] if sheets[0].rows else None
+        # The first real submission (earlier Rolling rows show the earlier submission they came from).
+        sub = sheets[0].info_values[1].split(" - ")[0] if sheets[0].rows else None
         stamp = datetime.strptime(sub, "%d/%m/%Y %H:%M:%S").strftime("%Y%m%d-%H%M") if sub else now_local().strftime("%Y%m%d-%H%M")
         name = f"{ct.DATA_TYPE[category]}-{stamp}.xlsx"
     return Response(ct.to_xlsx(sheets),

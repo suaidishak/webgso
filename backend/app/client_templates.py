@@ -23,6 +23,7 @@ Intervals: forecasts 15 or 60 minutes (60 = mean of the hour's 15-minute points)
 (mean of the readings in each interval).
 """
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -39,6 +40,7 @@ FORECAST_TITLE = "SOLAR DATA SUBMISSION / DATA MONITORING"
 INTERVAL = timedelta(minutes=15)
 MAX_HR = 31 * 96  # interval columns per MMF sheet (31 days at 15 minutes, about 10 days at 5)
 MAX_ANOMALIES = 250_000
+MMF_NOTE = "Highlighted cells: no reading was received, value replaced with 0 (see Anomaly Report)."
 
 
 @dataclass
@@ -61,6 +63,7 @@ class TSheet:
     freeze_cols: int = 1  # columns left of the data that stay in view
     note: str | None = None
     replaced: set[tuple[int, int]] = field(default_factory=set)  # (row, col) cells zero-filled for a missing value
+    replaced_note: str | None = None  # the key line for highlighted cells, when it isn't the MMF zero fill
 
     @property
     def records(self) -> int:
@@ -122,11 +125,70 @@ async def _plants(s: AsyncSession, cte: str, params: dict, category: str, only_s
         {**params, "cat": category, "ids": params["ids"]})).mappings().all()]
 
 
+# ---------------------------------------------------------------- Rolling: earlier hours from 00:00
+# 1 Dec 2026, GSO: Rolling is retrieved daily at 08:00 and returns 08:15 today to 08:00 tomorrow. The report
+# also shows 00:00 to 08:00 today, taken from data already stored, so it runs from 00:00 without a gap.
+EARLIER_CODE = "EARLIER"
+EARLIER_NAME = "Earlier hours missing"
+EARLIER_DETAIL = "No stored Rolling data for this slot from an earlier retrieval; left blank"
+EARLIER_NOTE = "Highlighted cells: no earlier Rolling data was stored for that slot, left blank (see Anomaly Report)."
+
+
+def earlier_slots(sub: datetime, first: datetime) -> list[datetime]:
+    """The 15-minute slots from 00:00 on the submission's day up to, not including, its first own slot."""
+    t = sub.replace(hour=0, minute=0, second=0, microsecond=0)
+    out = []
+    while t < first:
+        out.append(t)
+        t += INTERVAL
+    return out
+
+
+def pick_earlier(sub: datetime, wanted: list[datetime], candidates: list[dict]) -> dict[datetime, tuple]:
+    """{slot: (value, source submission)} for the slots one plant's earlier retrievals cover.
+
+    candidates are that plant's Rolling retrievals made before this one: {id, sub, started_at, points}.
+    The retrieval for the same time yesterday comes first (its latest retry); for any slot it lacks, the
+    newest other retrieval that has the slot is used. Slots nobody covers are left out."""
+    prev = sub - timedelta(days=1)
+    order = sorted(candidates, key=lambda c: (c["started_at"], c["id"]), reverse=True)
+    order.sort(key=lambda c: c["sub"] != prev)  # stable: same time yesterday first, then newest first
+    out = {}
+    for slot in wanted:
+        for c in order:
+            if slot in c["points"]:
+                out[slot] = (c["points"][slot], c["sub"])
+                break
+    return out
+
+
+async def _earlier_candidates(s: AsyncSession, plant_ids: list[int], lo: datetime, hi: datetime,
+                              slot_lo: datetime, slot_hi: datetime) -> dict[int, list[dict]]:
+    """Each plant's Rolling retrievals started in [lo, hi), with their points in [slot_lo, slot_hi)."""
+    rows = (await s.execute(text(
+        "SELECT a.id, a.plant_id, a.started_at, COALESCE(a.scheduled_for, date_trunc('minute', a.started_at)) AS sub, "
+        "fp.start_time, fp.value_mw FROM poll_attempt a "
+        "JOIN LATERAL (SELECT fs.id FROM forecast_snapshot fs WHERE fs.raw_response_id = a.raw_response_id "
+        "ORDER BY fs.id LIMIT 1) snap ON true JOIN forecast_point fp ON fp.snapshot_id = snap.id "
+        "WHERE a.category = 'rolling' AND a.plant_id = ANY(:pids) AND a.raw_response_id IS NOT NULL "
+        "AND a.started_at >= :lo AND a.started_at < :hi AND fp.start_time >= :slo AND fp.start_time < :shi"),
+        {"pids": plant_ids, "lo": lo, "hi": hi, "slo": slot_lo, "shi": slot_hi})).all()
+    by_id: dict[int, dict] = {}
+    for aid, plant_id, started, sub, st, v in rows:
+        c = by_id.setdefault(aid, {"id": aid, "plant_id": plant_id, "started_at": started, "sub": sub, "points": {}})
+        c["points"][st] = v
+    out: dict[int, list[dict]] = {}
+    for c in by_id.values():
+        out.setdefault(c["plant_id"], []).append(c)
+    return out
+
+
 async def forecast_template(s: AsyncSession, cte: str, params: dict, category: str, latest: bool,
                             interval: int = 15, submission_at: datetime | None = None,
-                            only_selected: bool = False) -> list[TSheet]:
+                            only_selected: bool = False, earlier: bool = False) -> list[TSheet]:
     """submission_at puts every selected call under one submission time (a Retrieve now run, shown like a
-    scheduled submission)."""
+    scheduled submission). earlier (Rolling only) adds 00:00 up to each submission's first slot from stored
+    earlier retrievals; slots with no stored data are left blank, highlighted and listed as anomalies."""
     plants = await _plants(s, cte, params, category, only_selected)
     polls = (await s.execute(text(
         f"{cte} SELECT sel.id, sel.plant_id, sel.started_at, "
@@ -157,21 +219,74 @@ async def forecast_template(s: AsyncSession, cte: str, params: dict, category: s
         slots = grid.setdefault(sub, {})
         for st, v in by_poll.get(pid, {}).items():
             slots.setdefault(st, [None] * len(plants))[col_of[plant_id]] = v
+    # Earlier hours (Rolling): the submission each earlier row came from, and the cells nothing covered.
+    sources: dict[tuple[datetime, datetime], Counter] = {}
+    missing: set[tuple[datetime, datetime, int]] = set()  # (submission, 15-min slot, plant column)
+    if earlier and category == "rolling" and chosen:
+        started = {p["id"]: p["started_at"] for p in polls}
+        jobs = []  # (submission, column, own poll id, own start, slots wanted)
+        for (sub, plant_id), pid in chosen.items():
+            if plant_id not in col_of:
+                continue
+            own = by_poll.get(pid)
+            first = min(own) if own else floor15(sub) + INTERVAL
+            wanted = earlier_slots(sub, first)
+            if wanted:
+                jobs.append((sub, plant_id, pid, started[pid], wanted))
+        if jobs:
+            cands = await _earlier_candidates(
+                s, sorted({j[1] for j in jobs}), min(j[4][0] for j in jobs) - timedelta(days=1, hours=1),
+                max(j[3] for j in jobs), min(j[4][0] for j in jobs), max(j[4][-1] for j in jobs) + INTERVAL)
+            for sub, plant_id, pid, own_start, wanted in jobs:
+                mine = [c for c in cands.get(plant_id, []) if c["id"] != pid and c["started_at"] < own_start]
+                got = pick_earlier(sub, wanted, mine)
+                col = col_of[plant_id]
+                slots = grid.setdefault(sub, {})
+                for st in wanted:
+                    vals = slots.setdefault(st, [None] * len(plants))
+                    counts = sources.setdefault((sub, st), Counter())
+                    if st in got:
+                        vals[col], src = got[st]
+                        counts[src] += 1
+                    else:
+                        missing.add((sub, st, col))
+    label: dict[tuple[datetime, datetime], datetime] = {}  # (submission, row slot) -> shown submission
+    for (sub, st), counts in sources.items():
+        label[(sub, st)] = counts.most_common(1)[0][0] if counts else sub - timedelta(days=1)
+    hole: set[tuple[datetime, datetime, int]] = set(missing)  # cells to highlight, at the report interval
     if interval != 15:  # hourly: the mean of each plant's 15-minute points in the hour
+        hour_label, hour_hole = {}, set()
         for sub, slots in grid.items():
             hours: dict[datetime, list[list[float]]] = {}
             for st, vals in slots.items():
-                acc = hours.setdefault(floor_to(st, interval), [[] for _ in plants])
+                h = floor_to(st, interval)
+                acc = hours.setdefault(h, [[] for _ in plants])
                 for i, v in enumerate(vals):
                     if v is not None:
                         acc[i].append(v)
+            for h in hours:
+                inside = [st for st in slots if floor_to(st, interval) == h]
+                if all((sub, st) in label for st in inside):  # a wholly earlier hour keeps its source
+                    hour_label[(sub, h)] = label[(sub, inside[0])]
             grid[sub] = {h: [mean(a) if a else None for a in acc] for h, acc in hours.items()}
+        for sub, st, col in missing:
+            h = floor_to(st, interval)
+            if grid[sub][h][col] is None:
+                hour_hole.add((sub, h, col))
+        label, hole = hour_label, hour_hole
     rules = await active_rules(s, "ddq")
-    rows, anomalies = [], []
+    rows, anomalies, replaced = [], [], set()
     for sub in sorted(grid):
         for st in sorted(grid[sub]):
             values = grid[sub][st]
-            rows.append([dmy(sub), st.year, st.month, st.day, period_of(st, interval), *values])
+            shown = label.get((sub, st), sub)
+            for i in range(len(plants)):
+                if (sub, st, i) in hole:
+                    replaced.add((len(rows), 5 + i))
+                    if len(anomalies) < MAX_ANOMALIES:
+                        anomalies.append([dmy(shown), dmy(st), plants[i]["mnemonic"].upper(), FORECAST_FIELD, None,
+                                          EARLIER_CODE, EARLIER_NAME, EARLIER_DETAIL])
+            rows.append([dmy(shown), st.year, st.month, st.day, period_of(st, interval), *values])
             if rules and len(anomalies) < MAX_ANOMALIES:
                 for plant, value in zip(plants, values):
                     for rule in rules:
@@ -192,8 +307,8 @@ async def forecast_template(s: AsyncSession, cte: str, params: dict, category: s
         columns=[TCol("Submission Date & Time", "text", 21), TCol("Year", "int", 8), TCol("Month", "int", 8),
                  TCol("Day", "int", 8), TCol("Period", "int", 8)]
                 + [TCol(p["mnemonic"].upper(), "num", 11) for p in plants],
-        rows=rows, freeze_cols=5)
-    if not rules:
+        rows=rows, freeze_cols=5, replaced=replaced, replaced_note=EARLIER_NOTE if replaced else None)
+    if not rules and not anomalies:
         return [sheet]
     return [sheet, TSheet(
         name="Anomaly Report", title="ANOMALY REPORT", info_headers=sheet.info_headers,
@@ -367,7 +482,7 @@ def to_xlsx(sheets: list[TSheet]) -> bytes:
         ws.auto_filter.ref = f"A6:{get_column_letter(len(sh.columns))}{last_row}"
         ws.freeze_panes = ws.cell(7, sh.freeze_cols + 1)
         if sh.replaced:
-            k = ws.cell(5, 1, "Highlighted cells: no reading was received, value replaced with 0 (see Anomaly Report).")
+            k = ws.cell(5, 1, sh.replaced_note or MMF_NOTE)
             k.font, k.fill = Font(name="Aptos", size=10, italic=True, color="FF9C2A00"), repl_fill
         if sh.note:
             ws.cell(5, 1, sh.note).font = Font(name="Aptos", size=10, italic=True, color="FFB42318")

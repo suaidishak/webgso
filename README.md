@@ -157,10 +157,16 @@ All 5 endpoints of all 8 pilot plants are polled, including the MMF feeds of MAL
 
 ### Default schedules (editable under Schedules)
 
-GSO's retrieval requirement, Malaysia time: rolling every 15 min · day-ahead daily at 10:00 ·
+GSO's retrieval requirement, Malaysia time: rolling daily at 08:00 · day-ahead daily at 10:00 ·
 week-ahead every Wednesday at 12:30 · four-months-ahead at 00:00 on the 25th of each month · MMF every 15 min.
 Each retrieval keeps its retries, so a plant that publishes a little late is still caught. Databases that still
 had the earlier rev5 defaults are moved to these times on start; schedules an admin changed are left alone.
+**Rolling report from 00:00** (a switch on the schedule, on for the Rolling default): the 08:00 retrieval returns
+08:15 today to 08:00 tomorrow, so the report (download and email) adds 00:00 to 08:00 today from Rolling data
+already stored. The retrieval at the same time yesterday is used first; any slot it lacks comes from the newest
+other stored retrieval. Slots with nothing stored stay blank, highlighted amber, and are listed in the Anomaly
+Report. The earlier rows show the submission they came from. A seeded Rolling schedule still on every 15 min
+that no admin has saved moves to 08:00 on start. On the Reports page, tick "Include earlier hours from 00:00".
 Deadlines: day-ahead daily by 10:00 · week-ahead Wednesday by 12:30 · four-months-ahead by the 25th.
 
 ## Conventions

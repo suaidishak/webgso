@@ -891,6 +891,8 @@ class ScheduleIn(BaseModel):
     valid_to: date | None = None
     # Recipient lists emailed the report after each retrieval of this schedule.
     recipient_list_ids: list[int] = []
+    # Rolling report covers 00:00 up to the retrieval, from earlier stored data.
+    report_from_midnight: bool = False
 
     @model_validator(mode="after")
     def check(self):

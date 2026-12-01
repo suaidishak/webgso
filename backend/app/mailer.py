@@ -179,15 +179,18 @@ class CatSummary:
     failed: list[dict] = field(default_factory=list)  # no usable response: {plant, reason}
     skipped: list[str] = field(default_factory=list)  # previous pull still running
     zero_filled: int = 0  # MMF intervals with no reading (written as 0 in the workbook)
+    earlier_missing: int = 0  # Rolling earlier-hours cells with no stored data (left blank in the workbook)
     alerts: list[dict] = field(default_factory=list)  # open alerts raised by this batch: {plant, severity, message}
 
     @property
     def issues(self) -> int:
-        return len(self.invalid) + len(self.failed) + len(self.skipped) + (1 if self.zero_filled else 0)
+        return (len(self.invalid) + len(self.failed) + len(self.skipped) + (1 if self.zero_filled else 0)
+                + (1 if self.earlier_missing else 0))
 
     def as_dict(self) -> dict:
         return {"category": self.category, "plants": self.plants, "valid": self.valid, "invalid": self.invalid,
                 "failed": self.failed, "skipped": self.skipped, "zero_filled": self.zero_filled,
+                "earlier_missing": self.earlier_missing,
                 "alerts": self.alerts}
 
 
@@ -254,8 +257,9 @@ def attachment_name(category: str, due_at: datetime) -> str:
 
 
 async def build_workbook(s, category: str, runs: list[dict], due_at: datetime, rl: RecipientList,
-                         whole_fleet: bool) -> tuple[bytes, int]:
-    """(xlsx bytes, zero-filled MMF cells) for one API of one submission, in the client's template."""
+                         whole_fleet: bool, earlier: bool = False) -> tuple[bytes, int]:
+    """(xlsx bytes, highlighted cells) for one API of one submission, in the client's template. Highlighted
+    cells are zero-filled MMF intervals, or Rolling earlier-hours slots with no stored data (earlier=True)."""
     mine = [r for r in runs if r["category"] == category]
     attempt_ids = [r["attempt_id"] for r in mine if r["attempt_id"]]
     cte, params = _cte(attempt_ids)
@@ -266,8 +270,8 @@ async def build_workbook(s, category: str, runs: list[dict], due_at: datetime, r
         zero = sum(len(sh.replaced) for sh in sheets)
     else:
         sheets = await ct.forecast_template(s, cte, params, category, False, rl.forecast_interval or 15,
-                                            submission_at=due_at, only_selected=True)
-        zero = 0
+                                            submission_at=due_at, only_selected=True, earlier=earlier)
+        zero = len(sheets[0].replaced)
     return ct.to_xlsx(sheets), zero
 
 
@@ -301,6 +305,9 @@ def compose(schedule_name: str, due_at: datetime, rl: RecipientList, sums: list[
         if x.zero_filled:
             rows.append(("Missing", "-", f"{x.zero_filled} MMF interval(s) with no reading, written as 0 and "
                                          "highlighted (see the Anomaly Report sheet)"))
+        if x.earlier_missing:
+            rows.append(("Missing", "-", f"{x.earlier_missing} earlier-hours cell(s) (00:00 to the retrieval) with no "
+                                         "stored data, left blank and highlighted (see the Anomaly Report sheet)"))
         if not rows:
             t.append("  No issues.")
             h.append("<p style='margin:0;color:#15803d'>No issues.</p>")
@@ -353,7 +360,12 @@ async def prepare(s, e: ReportEmail) -> EmailMessage | None:
     for cat in cats:
         sm = summarise(runs, cat)
         sm.alerts = alerts.get(cat, [])
-        data, sm.zero_filled = await build_workbook(s, cat, runs, e.due_at, rl, whole)
+        earlier = bool(sch and sch.report_from_midnight and cat == "rolling")
+        data, missing = await build_workbook(s, cat, runs, e.due_at, rl, whole, earlier)
+        if cat == "mmf":
+            sm.zero_filled = missing
+        else:
+            sm.earlier_missing = missing
         files.append((attachment_name(cat, e.due_at), data))
         sums.append(sm)
     link = f"{get_settings().public_base_url.rstrip('/')}/#/admin/recipients/log?email={e.id}"

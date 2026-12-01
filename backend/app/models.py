@@ -203,6 +203,8 @@ class PollSchedule(Base):
     recipient_list_ids: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))
     # Only retrievals queued at or after this time are emailed, so pairing a list does not send old ones.
     email_since: Mapped[datetime | None] = mapped_column(DateTime)
+    # Rolling report also covers 00:00 up to the retrieval, from earlier stored data (GSO, 1 Dec 2026).
+    report_from_midnight: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     updated_by: Mapped[int | None] = mapped_column(Integer)
 

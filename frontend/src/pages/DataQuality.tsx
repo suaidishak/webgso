@@ -8,7 +8,7 @@ type Rule = {
   id: number; code: string; name: string; api_type: ApiType; parameter: string; description: string;
   minimum: number | null; maximum: number | null; check_missing: boolean; enabled: boolean;
 };
-type FixedRule = Pick<Rule, "code" | "name" | "api_type" | "parameter" | "enabled"> & {
+type FixedRule = Pick<Rule, "code" | "name" | "api_type" | "parameter" | "enabled" | "description"> & {
   condition: string; action: string; category: string;
 };
 type Rules = { fixed: FixedRule[]; configured: Rule[] };
@@ -107,6 +107,69 @@ function RuleDialog({ rule, close, saved }: { rule: Rule; close: () => void; sav
   );
 }
 
+function FixedRuleDialog({ rule, close, saved }: { rule: FixedRule; close: () => void; saved: (rule: FixedRule) => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState(rule.name);
+  const [description, setDescription] = useState(rule.description);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api<FixedRule>(path + "/fixed/" + encodeURIComponent(rule.code), {
+        method: "PUT", body: { name, description },
+      });
+      saved(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The rule could not be saved.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog className="dq-dialog" ref={ref} aria-labelledby="dq-fixed-title" onCancel={event => {
+      event.preventDefault();
+      if (!busy) close();
+    }}>
+      <form onSubmit={submit}>
+        <div className="dq-dialog-head">
+          <div className="dq-dialog-title">
+            <span className="dq-emblem"><Icon name="shield" /></span>
+            <div><h2 id="dq-fixed-title">Edit fixed rule</h2><p className="muted">{rule.code}</p></div>
+          </div>
+          <button type="button" className="ghost dq-close" aria-label="Close" onClick={close} disabled={busy}><Icon name="x" /></button>
+        </div>
+        <div className="dq-fields">
+          <label className="field dq-full"><span>Display name</span>
+            <input required maxLength={120} autoFocus value={name} onChange={e => setName(e.target.value)} />
+          </label>
+          <label className="field dq-full"><span>Operator note (optional)</span>
+            <textarea rows={2} maxLength={1000} value={description} onChange={e => setDescription(e.target.value)} />
+          </label>
+          <div className="dq-full dq-fixed-detail">
+            <p><b>System validation condition</b></p>
+            <p className="muted">{rule.condition}</p>
+          </div>
+          {error && <div className="error dq-full" role="alert">{error}</div>}
+        </div>
+        <div className="dq-dialog-actions">
+          <button type="button" className="ghost" onClick={close} disabled={busy}>Cancel</button>
+          <button type="submit" className="dq-primary" disabled={busy}>{busy ? "Saving…" : "Save rule"}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 function checks(rule: Rule) {
   return [
     rule.minimum === null ? null : "Below " + rule.minimum,
@@ -125,7 +188,7 @@ export default function DataQuality() {
   const [error, setError] = useState("");
   const [tab, setTab] = useState<ApiType>("ddq");
   const [search, setSearch] = useState("");
-  const [editing, setEditing] = useState<Rule>();
+  const [editing, setEditing] = useState<Rule | FixedRule>();
   const [notice, setNotice] = useState("");
   useEffect(() => {
     let live = true;
@@ -134,9 +197,12 @@ export default function DataQuality() {
     return () => { live = false; };
   }, []);
 
-  function saved(rule: Rule) {
+  function saved(rule: Rule | FixedRule) {
     setData(current => {
       if (!current) return current;
+      if (!("id" in rule)) {
+        return { ...current, fixed: current.fixed.map(item => item.code === rule.code ? rule : item) };
+      }
       const found = current.configured.some(item => item.id === rule.id);
       const configured = found ? current.configured.map(item => item.id === rule.id ? rule : item) : [...current.configured, rule];
       return { ...current, configured };
@@ -152,7 +218,7 @@ export default function DataQuality() {
       ...rule, editable: rule, condition: checks(rule), action: "List in Anomaly Report",
       category: !rule.check_missing ? "Out of Range" : rule.minimum === null && rule.maximum === null ? "Missing Value" : "Range / Missing",
     })),
-    ...(data?.fixed ?? []).map(rule => ({ ...rule, editable: undefined, description: "" })),
+    ...(data?.fixed ?? []).map(rule => ({ ...rule, editable: rule })),
   ];
   const current = rules.filter(rule => rule.api_type === tab);
   const query = search.trim().toLowerCase();
@@ -165,7 +231,7 @@ export default function DataQuality() {
     { label: "Active rules", icon: "check", count: rules.filter(rule => rule.enabled).length, tone: "active" },
   ];
 
-  function openRule(rule: Rule) {
+  function openRule(rule: Rule | FixedRule) {
     setNotice("");
     setEditing(rule);
   }
@@ -217,7 +283,7 @@ export default function DataQuality() {
               <tbody>
                 {displayed.map(rule => <tr key={rule.code}>
                   <th scope="row">
-                    <div className="dq-rule-meta"><code>{rule.code}</code><span>{rule.editable ? "Configured" : "Fixed"}</span></div>
+                    <div className="dq-rule-meta"><code>{rule.code}</code><span>{"id" in rule.editable ? "Configured" : "Fixed"}</span></div>
                     <strong>{rule.name}</strong><small>{rule.parameter === "*" ? "All parameters" : rule.parameter}</small>
                   </th>
                   <td>{rule.condition}{rule.description && <small>{rule.description}</small>}</td>
@@ -225,8 +291,8 @@ export default function DataQuality() {
                   <td><span className={"dq-pill dq-issue-" + issueTones[rule.category]}>{rule.category}</span></td>
                   <td><div className="dq-row-actions">
                     <span className={"dq-pill dq-status " + (rule.enabled ? "dq-active" : "")}>{rule.enabled ? "Active" : "Inactive"}</span>
-                    {rule.editable && <button className="ghost dq-edit" aria-label={"Edit " + rule.name}
-                      onClick={() => openRule(rule.editable!)}>Edit</button>}
+                    <button className="ghost dq-edit" aria-label={"Edit " + rule.name + " (" + rule.code + ")"}
+                      onClick={() => openRule(rule.editable)}>Edit</button>
                   </div></td>
                 </tr>)}
               </tbody>
@@ -236,7 +302,9 @@ export default function DataQuality() {
           <div className="dq-results muted" aria-live="polite">{displayed.length} of {current.length} {tab.toUpperCase()} rules</div>
         </div>
       </>}
-      {editing && <RuleDialog rule={editing} close={() => setEditing(undefined)} saved={saved} />}
+      {editing && ("id" in editing
+        ? <RuleDialog rule={editing} close={() => setEditing(undefined)} saved={saved} />
+        : <FixedRuleDialog rule={editing} close={() => setEditing(undefined)} saved={saved} />)}
     </section>
   );
 }

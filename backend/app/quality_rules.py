@@ -1,7 +1,7 @@
 """Configurable checks run against values in generated DDQ and MMF templates."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,13 @@ def canonical_field(api_type: str, field: str) -> str:
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 FieldName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class FixedRuleFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Name
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
 
 
 class RuleFields(BaseModel):
@@ -52,7 +59,7 @@ def configured_rule(rule: DataQualityRule) -> dict:
 def fixed_rules() -> list[dict]:
     def fixed(api_type, code, name, parameter, condition, action, category):
         return dict(api_type=api_type, code=code, name=name, parameter=parameter, condition=condition,
-                    action=action, category=category, enabled=True)
+                    action=action, category=category, enabled=True, description="")
 
     rules = [
         fixed("ddq", "DDQ-001", "Missing forecast values or periods", FORECAST_FIELD,

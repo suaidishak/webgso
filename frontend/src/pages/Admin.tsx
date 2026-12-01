@@ -28,15 +28,28 @@ function TempPassword({ who, pw, onClose }: { who: string; pw: string; onClose: 
   );
 }
 
-function UserRow({ u, me, onSaved, onPassword }: { u: User; me: number; onSaved: () => void; onPassword: (who: string, pw: string) => void }) {
+function UserRow({ u, me, saved, onSaved, onPassword }: {
+  u: User; me: number; saved: boolean; onSaved: (user: User) => void; onPassword: (who: string, pw: string) => void;
+}) {
   const [role, setRole] = useState(u.role || (u.organisation_type === "GSO" ? "gso" : "plant_user"));
   const [sel, setSel] = useState<string[]>(u.plants || []);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
   const self = u.id === me;
+  const savedPlants = u.plants ?? [];
+  const savedAccess = u.role === "plant_user"
+    ? "Plant user · " + (savedPlants.length ? savedPlants.map(plant => plant.toUpperCase()).join(", ") + " only" : "No plants")
+    : u.role ? (ROLE_OPTIONS.find(option => option.value === u.role)?.label ?? u.role) + " · All plants" : "Access pending";
+  const dirty = role !== u.role || (role === "plant_user"
+    && (sel.length !== savedPlants.length || sel.some(plant => !savedPlants.includes(plant))));
   const save = async (status: string, label: string) => {
     setErr(""); setBusy(label);
-    try { await api(`/admin/users/${u.id}`, { method: "PUT", body: { role, plants: role === "plant_user" ? sel : [], status } }); onSaved(); }
+    try {
+      const result = await api<{ user: User }>(`/admin/users/${u.id}`, {
+        method: "PUT", body: { role, plants: role === "plant_user" ? sel : [], status },
+      });
+      onSaved(result.user);
+    }
     catch (e: any) { setErr(e.message); }
     setBusy("");
   };
@@ -54,19 +67,23 @@ function UserRow({ u, me, onSaved, onPassword }: { u: User; me: number; onSaved:
       <td><b>{u.name}</b>{self && <span className="muted small"> (you)</span>}<div className="small muted">{u.email}</div></td>
       <td>{u.organisation}<div className="small muted">{u.last_login_at ? `Last login ${fmt(u.last_login_at)}` : "Never logged in"}</div></td>
       <td><span className={`badge ${u.status === "active" ? "green" : u.status === "pending" ? "amber" : ""}`}>{u.status}</span></td>
-      <td><select value={role} disabled={self} aria-label={`Role for ${u.name}`} title={roleHelp(role)} onChange={e => setRole(e.target.value)}>
+      <td><select value={role} disabled={self || !!busy} aria-label={`Role for ${u.name}`} title={roleHelp(role)} onChange={e => setRole(e.target.value)}>
         {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select></td>
       <td>{role === "plant_user" ? (
-        <PlantPicker value={sel} onChange={setSel} allowAll={false} allLabel="Choose plant acronyms" label={`Plant acronyms for ${u.name}`} />
-      ) : <span className="muted small">All plants</span>}</td>
+        <PlantPicker value={sel} onChange={setSel} disabled={!!busy} allowAll={false} allLabel="Choose plant acronyms" label={`Plant acronyms for ${u.name}`} />
+      ) : <span className="muted small">All plants</span>}
+        <div className="small muted">Saved access · {savedAccess}</div>
+      </td>
       <td className="actions">
         {u.status === "pending" && btn("active", "Approve")}
         {u.status === "active" && btn("active", "Save", "ghost")}
         {u.status === "active" && !self && btn("disabled", "Disable", "ghost danger")}
         {u.status === "disabled" && btn("active", "Re-enable", "ghost")}
         {u.status !== "pending" && <button className="ghost" disabled={!!busy} onClick={reset} title="Give this user a new temporary password">{busy === "Reset" ? <><Spinner />Reset</> : "Reset password"}</button>}
-        {err && <div className="error small">{err}</div>}
+        {err ? <div className="error small" role="alert">{err}</div>
+          : dirty ? <span className="badge amber" role="status">Unsaved changes</span>
+          : saved && <span className="badge green" role="status">Saved</span>}
       </td>
     </tr>
   );
@@ -122,7 +139,12 @@ export function AdminUsers({ me }: { me: number }) {
   const [pw, setPw] = useState<{ who: string; pw: string } | null>(null);
   const [q, setQ] = useState("");
   const [roleF, setRoleF] = useState("");
+  const [savedUserId, setSavedUserId] = useState<number | null>(null);
   const load = () => api<User[]>("/admin/users").then(setUsers);
+  const onSaved = (updated: User) => {
+    setUsers(rows => rows?.map(row => row.id === updated.id ? updated : row) ?? null);
+    setSavedUserId(updated.id);
+  };
   useEffect(() => { load(); }, []);
   if (!users) return <Skeleton rows={6} />;
   const pending = users.filter(u => u.status === "pending").length;
@@ -135,7 +157,7 @@ export function AdminUsers({ me }: { me: number }) {
       <div className="title-row"><h2>Users</h2>{pending > 0 && <span className="badge amber">{pending} waiting for approval</span>}
         <button className="push-right" onClick={() => setAdding(true)}><Icon name="plus" />Add user</button></div>
       <p className="muted small">Only SAE Malaysia's super admins see this page. <b>GSO</b> sees every plant and runs the platform. A <b>plant user</b> sees
-        only the plant acronyms picked for them (one or more), read-only: their APIs, submissions, alerts, compliance and reports. Role changes apply at once.</p>
+        only the plant acronyms picked for them (one or more), read-only: their APIs, submissions, alerts, compliance and reports. Click <b>Save</b> on the row to apply role or plant changes.</p>
       {pw && <TempPassword who={pw.who} pw={pw.pw} onClose={() => setPw(null)} />}
       <div className="user-tools">
         <input type="search" placeholder="Search name, email, organisation or plant" aria-label="Search users" value={q} onChange={e => setQ(e.target.value)} />
@@ -148,7 +170,7 @@ export function AdminUsers({ me }: { me: number }) {
       <div className="table-wrap"><table>
         <thead><tr><th>User</th><th>Organisation</th><th>Status</th><th>Role</th><th>Plant acronyms</th><th></th></tr></thead>
         <tbody>{[...shown].sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending"))
-          .map(u => <UserRow key={`${u.id}-${u.status}-${u.role}-${(u.plants || []).join()}`} u={u} me={me} onSaved={load} onPassword={(who, p) => setPw({ who, pw: p })} />)}
+          .map(u => <UserRow key={`${u.id}-${u.status}-${u.role}-${(u.plants || []).join()}`} u={u} me={me} saved={savedUserId === u.id} onSaved={onSaved} onPassword={(who, p) => setPw({ who, pw: p })} />)}
           {!shown.length && <tr><td colSpan={6} className="muted">No users match.</td></tr>}</tbody>
       </table></div>
       {adding && <NewUser onClose={() => setAdding(false)} onCreated={(who, p) => { setAdding(false); setPw({ who, pw: p }); load(); }} />}

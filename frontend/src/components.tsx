@@ -11,7 +11,13 @@ export const NO_REGION = "No region";
 let cache: Promise<PlantBrief[]> | null = null;
 /** Every plant the user may see (mnemonic, name, region, status), fetched once and shared by every picker. */
 export function loadPlantIndex(fresh = false): Promise<PlantBrief[]> {
-  if (!cache || fresh) cache = api<PlantBrief[]>("/plants?brief=true").catch(e => { cache = null; throw e; });
+  if (!cache || fresh) {
+    const request = api<PlantBrief[]>("/plants?brief=true", { cache: "no-store" }).catch(e => {
+      if (cache === request) cache = null;
+      throw e;
+    });
+    cache = request;
+  }
   return cache;
 }
 /** Call after adding, importing, editing or deleting plants, so pickers show the change. */

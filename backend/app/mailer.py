@@ -102,6 +102,73 @@ def build_message(to: list[str], subject: str, text_body: str, html_body: str,
     return msg
 
 
+def compose_test(admin_name: str, sent_at: datetime, recipient_list: RecipientList | None,
+                 *, local_preview: bool) -> tuple[str, str, str]:
+    """Render the same test notification in HTML and plain text."""
+    subject = "SAE Malaysia | Email delivery test"
+    details = [("Requested by", admin_name), ("Sent at", f"{sent_at:%d %b %Y, %H:%M} MYT")]
+    if recipient_list is not None:
+        subject += f" ({recipient_list.code})"
+        details.append(("Recipient list", f"{recipient_list.code} · {recipient_list.name}"))
+    intro = "This message checks email delivery for the SAE Malaysia Solar Data Platform."
+    if local_preview:
+        note = "This test was captured by Mailpit in the local environment. No external delivery was made."
+    elif recipient_list is not None:
+        note = "This recipient list receives reports from the retrieval schedules linked to it."
+    else:
+        note = "Your email address received the test notification. No report is attached."
+    text_body = "\n".join([
+        "SAE Malaysia Solar Data Platform", "Email delivery test", "", intro, "",
+        *(f"{label}: {value}" for label, value in details), "", note, "",
+        "This is an automated message.",
+    ])
+    detail_rows = "".join(
+        f'<tr><th scope="row" width="110" align="left" valign="top" style="padding:7px 12px 7px 0;'
+        f'color:#425570;font-size:13px;">{label}</th>'
+        f'<td valign="top" style="padding:7px 0;color:#172b46;font-size:14px;line-height:20px;'
+        f'overflow-wrap:anywhere;">{html.escape(value)}</td></tr>'
+        for label, value in details
+    )
+    html_body = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Email delivery test | SAE Malaysia</title>
+</head>
+<body style="margin:0;background:#eef3f9;color:#172b46;font-family:Arial,'Segoe UI',sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef3f9">
+    <tr><td align="center" style="padding:28px 12px;">
+      <!--[if mso]><table role="presentation" width="600" align="center"><tr><td><![endif]-->
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#ffffff"
+             style="max-width:600px;border:1px solid #dbe5f1;border-radius:12px;border-collapse:separate;">
+        <tr><td bgcolor="#102e55" style="padding:22px 26px;border-radius:11px 11px 0 0;color:#ffffff;">
+          <p style="margin:0;font-size:19px;font-weight:bold;letter-spacing:.5px;">SAE MALAYSIA</p>
+          <p style="margin:5px 0 0;color:#d6e8ff;font-size:13px;">Solar Data Platform</p>
+        </td></tr>
+        <tr><td style="padding:26px;">
+          <p style="margin:0 0 12px;color:#155394;font-size:12px;font-weight:bold;letter-spacing:1px;">TEST EMAIL</p>
+          <h1 style="margin:0 0 10px;font-size:25px;line-height:31px;color:#102e55;">Email delivery test</h1>
+          <p style="margin:0 0 18px;color:#334762;font-size:15px;line-height:23px;">{intro}</p>
+          <table width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #dbe5f1;border-bottom:1px solid #dbe5f1;">
+            {detail_rows}
+          </table>
+          <p style="margin:18px 0 0;padding:12px 14px;border-left:3px solid #26806d;background:#eef8f5;
+                    color:#164a3e;font-size:14px;line-height:21px;">{note}</p>
+        </td></tr>
+        <tr><td bgcolor="#f6f8fc" style="padding:16px 26px;border-top:1px solid #dbe5f1;
+                    border-radius:0 0 11px 11px;color:#425570;font-size:12px;line-height:18px;">
+          This is an automated message from the SAE Malaysia Solar Data Platform.
+        </td></tr>
+      </table>
+      <!--[if mso]></td></tr></table><![endif]-->
+    </td></tr>
+  </table>
+</body>
+</html>"""
+    return subject, text_body, html_body
+
+
 # ---------------------------------------------------------------- what happened in one batch
 @dataclass
 class CatSummary:
@@ -194,12 +261,12 @@ async def build_workbook(s, category: str, runs: list[dict], due_at: datetime, r
     cte, params = _cte(attempt_ids)
     params["ids"] = sorted({r["plant_id"] for r in mine})
     if category == "mmf":
-        sheets = await ct.mmf_template(s, cte, params, None, None, whole_fleet, rl.mmf_interval or 15,
+        sheets = await ct.mmf_template(s, cte, params, None, None, whole_fleet, rl.mmf_interval or ct.MMF_DEFAULT_INTERVAL,
                                        rl.mmf_source or "station", only_selected=True)
         zero = sum(len(sh.replaced) for sh in sheets)
     else:
-        sheets = [await ct.forecast_template(s, cte, params, category, False, rl.forecast_interval or 15,
-                                             submission_at=due_at, only_selected=True)]
+        sheets = await ct.forecast_template(s, cte, params, category, False, rl.forecast_interval or 15,
+                                            submission_at=due_at, only_selected=True)
         zero = 0
     return ct.to_xlsx(sheets), zero
 

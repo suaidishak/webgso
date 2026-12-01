@@ -26,7 +26,19 @@
 .tpl-opts { align-items: flex-end; margin-bottom: 10px; }
 .tpl-opts .field { margin: 0; min-width: 150px; }
 .tpl-opts .tabs.seg { margin: 0; }
-/* zero-filled cells: no reading was received, the value shown is a replacement 0 */
+.xl td.mmf-within-range, .xl td.mmf-within-range.sel {
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel));
+  color: var(--ok); font-weight: 650;
+}
+.xl td.mmf-near-limit, .xl td.mmf-near-limit.sel {
+  background: color-mix(in srgb, var(--minor) 18%, var(--panel));
+  color: var(--minor); font-weight: 700;
+}
+.xl td.mmf-out-of-range, .xl td.mmf-out-of-range.sel {
+  background: color-mix(in srgb, var(--invalid) 16%, var(--panel));
+  color: var(--invalid); font-weight: 700;
+}
+/* Zero-filled cells use a replacement value when no reading was received. */
 .xl td.repl, .xl td.repl.sel { background: #ffe08a; color: #9c2a00; font-weight: 700; }
 :root:not([data-theme="light"]) .xl td.repl { background: color-mix(in srgb, #f5b100 32%, var(--panel)); color: #ffd27a; }
 .tpl-key { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }

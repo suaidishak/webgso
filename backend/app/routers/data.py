@@ -1,7 +1,7 @@
 """Read API for the dashboard. Every query is filtered to the plants the user may see."""
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -13,9 +13,10 @@ from .. import validation as v
 from ..auth import current_user, plant_for_user, sees_all, visible_plant_ids
 from ..config import now_local
 from ..db import get_session
+from ..plant_logos import logo_source
 from ..switches import Switches, load_switches, off_reason
 from ..models import (
-    PlantEndpoint,
+    PlantEndpoint, PlantLogo,
     CATEGORIES, FORECAST_CATEGORIES, AlertLog, AppUser, ComplianceFlag, DeadlineCheck, ForecastPoint,
     ForecastSnapshot, MmfReading, Plant, PollAttempt, RawResponse,
 )
@@ -58,6 +59,15 @@ async def list_plants(brief: bool = False, user: AppUser = Depends(current_user)
 @router.get("/plants/{mnem}")
 async def get_plant(mnem: str, user: AppUser = Depends(current_user), s: AsyncSession = Depends(get_session)):
     return plant_out(await plant_for_user(mnem, user, s), sees_all(user), await load_switches(s))
+
+
+@router.get("/plants/{mnem}/logo")
+async def get_plant_logo(mnem: str, response: Response, user: AppUser = Depends(current_user),
+                         s: AsyncSession = Depends(get_session)):
+    plant = await plant_for_user(mnem, user, s)
+    logo = await s.get(PlantLogo, plant.id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"logo": logo_source(logo.png) if logo else None}
 
 
 # Fleet board: how bad each endpoint state is, for problem-first sorting.
@@ -271,13 +281,15 @@ async def mmf_latest(mnem: str, user: AppUser = Depends(current_user), s: AsyncS
     if attempt is None:
         return {"attempt": None, "readings": [], "flags": []}
     rows = (await s.execute(select(MmfReading).where(MmfReading.poll_attempt_id == attempt.id)
-                            .order_by(MmfReading.is_standard.desc(), MmfReading.parameter, MmfReading.station_no)
+                            .order_by(MmfReading.is_standard.desc(), MmfReading.parameter, MmfReading.measured_at.desc().nulls_last(),
+                                      MmfReading.station_no, MmfReading.id)
                             )).scalars().all()
     flags = (await s.execute(select(ComplianceFlag).where(ComplianceFlag.poll_attempt_id == attempt.id))).scalars().all()
     return {
         "attempt": attempt_out(attempt),
         "readings": [{"station": r.station_no, "parameter": r.parameter, "time": r.measured_at, "value": r.value,
-                      "unit": r.unit, "standard": r.is_standard} for r in rows],
+                      "unit": r.unit, "standard": r.is_standard,
+                      **v.mmf_range_fields(r.parameter, r.value, r.unit)} for r in rows],
         "flags": [flag_out(f) for f in flags],
     }
 

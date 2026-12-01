@@ -11,12 +11,14 @@ import Inspect from "./pages/Inspect";
 import Account from "./pages/Account";
 import PollNow from "./pages/PollNow";
 import Reports from "./pages/Reports";
+import DataQuality from "./pages/DataQuality";
 import { EmailLog, RecipientLists } from "./pages/Recipients";
 import Icon from "./Icon";
+import { GsoMark, PlantMark } from "./PlantBrand";
+import { invalidatePlantIndex } from "./components";
 import Tour, { HelpMenu } from "./Tour";
 
 const THEME_KEY = "gso_theme";
-const TOUR_KEY = "gso_tour_shown";
 function useTheme() {
   const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || "dark");
   useEffect(() => {
@@ -51,10 +53,23 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loaded, setLoaded] = useState(false);
 
-  const loadMe = useCallback(async () => {
-    if (!getToken()) { setUser(null); setLoaded(true); return; }
-    try { setUser(await api<User>("/auth/me")); } catch { setUser(null); }
-    setLoaded(true);
+  const [tourUserId, setTourUserId] = useState<number | null>(null);
+  const closeTour = useCallback(() => setTourUserId(null), []);
+
+  const loadMe = useCallback(async (showTourOnLogin = false) => {
+    const token = getToken();
+    if (!token) { setUser(null); setLoaded(true); return; }
+    try {
+      const account = await api<User>("/auth/me", { cache: "no-store" });
+      if (getToken() !== token) return;
+      invalidatePlantIndex();
+      setUser(account);
+      if (showTourOnLogin) setTourUserId(account.id);
+    } catch {
+      if (getToken() === token) setUser(null);
+    } finally {
+      setLoaded(true);
+    }
   }, []);
   useEffect(() => { loadMe(); }, [loadMe]);
 
@@ -62,49 +77,36 @@ export default function App() {
   // follow it here too, instead of leaving a page that fails with "Not logged in".
   const [notice, setNotice] = useState("");
   useEffect(() => {
-    const ended = () => { setUser(null); setNotice("Your session ended. Sign in again to carry on."); };
+    const ended = () => { closeTour(); setUser(null); setNotice("Your session ended. Sign in again to carry on."); };
     const onStorage = (e: StorageEvent) => {
       if (e.key !== "gso_token" && e.key !== null) return;
       if (getToken()) loadMe();
-      else { setUser(null); setNotice("You were signed out in another tab. Sign in again to carry on."); }
+      else { closeTour(); setUser(null); setNotice("You were signed out in another tab. Sign in again to carry on."); }
     };
     addEventListener(SESSION_ENDED, ended);
     addEventListener("storage", onStorage);
     return () => { removeEventListener(SESSION_ENDED, ended); removeEventListener("storage", onStorage); };
-  }, [loadMe]);
-
-  // Guided tour: opens once per login (a new token) while the user's "show at login" setting is on.
-  const [tourOpen, setTourOpen] = useState(false);
-  useEffect(() => {
-    if (!user || user.show_tour === false) return;
-    const t = (getToken() || "").slice(-24);
-    let seen: string | null = null;
-    try { seen = sessionStorage.getItem(TOUR_KEY); } catch { /* ignore */ }
-    if (t && seen !== t) {
-      try { sessionStorage.setItem(TOUR_KEY, t); } catch { /* ignore */ }
-      setTourOpen(true);
-    }
-  }, [user]);
-  const saveTourPref = useCallback(async (show: boolean) => {
-    setUser(u => (u ? { ...u, show_tour: show } : u));
-    try { await api("/auth/me/tour", { method: "PUT", body: { show } }); } catch { /* keep the local choice; it is saved next time */ }
-  }, []);
-  const closeTour = useCallback((dontShow: boolean) => {
-    setTourOpen(false);
-    if (user && dontShow === (user.show_tour !== false)) saveTourPref(!dontShow);
-  }, [user, saveTourPref]);
+  }, [closeTour, loadMe]);
 
   if (!loaded) return null;
   if (!user) {
     return route.startsWith("/register") ? <Register />
-      : <Login notice={notice} onLogin={() => { setNotice(""); loadMe(); }} />;
+      : <Login notice={notice} onLogin={showTourOnLogin => { setNotice(""); loadMe(showTourOnLogin); }} />;
   }
   // isAdmin: runs the platform (super admin and GSO). Only the super admin manages users.
   const isAdmin = canOperate(user);
   const isSuper = user.role === "super_admin";
   const isGso = isAdmin;
+  const organisation = user.organisation?.trim();
+  const companyName = !organisation || organisation.toLowerCase() === "sae" ? "SAE Malaysia" : organisation;
   const [path, query = ""] = route.split("?");
   const [, page, arg, sub, sub2, sub3] = path.split("/");
+
+  const assignedPlants = user.plants?.map(plant => plant.toLowerCase()) ?? [];
+  const requestedPlant = page === "plant" ? arg?.toLowerCase() : undefined;
+  const brandPlant = assignedPlants.length === 1 ? assignedPlants[0]
+    : requestedPlant && assignedPlants.includes(requestedPlant) ? requestedPlant : undefined;
+  const logoPlant = user.role === "plant_user" ? brandPlant : undefined;
 
   let body;
   if (page === "plant" && arg) body = <PlantPage mnem={arg} user={user} />;
@@ -123,6 +125,7 @@ export default function App() {
   else if (page === "admin" && isSuper && arg === "users") body = <AdminUsers me={user.id} />;
   else if (page === "admin" && isAdmin && arg === "schedules") body = <AdminSchedules />;
   else if (page === "admin" && isAdmin && arg === "audit") body = <AdminAudit />;
+  else if (page === "admin" && isAdmin && arg === "data-quality") body = <DataQuality />;
   else if (page === "admin" && isAdmin && arg === "recipients")
     body = sub === "log" ? <EmailLog key={route} query={query} /> : <RecipientLists />;
   else body = <Fleet key={query} isAdmin={isAdmin} query={query} />;
@@ -135,9 +138,9 @@ export default function App() {
     <div className="shell">
       <a className="skip" href="#main" onClick={e => { e.preventDefault(); mainRef.current?.focus(); }}>Skip to content</a>
       <header>
-        <a className="brand" href="#/" aria-label="GSO Solar Data Platform, home">
-          <img className="brand-mark" src="/brand/gso-mark.png" alt="" width={26} height={29} />
-          <span className="brand-text"><span className="brand-org">Grid System Operator</span><span className="brand-app">Solar Data Platform</span></span>
+        <a className="brand" href="#/" aria-label={`${companyName} Solar Data Platform, home`}>
+          {logoPlant ? <PlantMark key={`${user.id}:${logoPlant}`} mnemonic={logoPlant} /> : <GsoMark />}
+          <span className="brand-text"><span className="brand-org" title={companyName}>{companyName}</span><span className="brand-app">Solar Data Platform</span></span>
           <span className="beta">beta</span>
         </a>
         <nav aria-label="Main">
@@ -152,6 +155,7 @@ export default function App() {
           {isAdmin && link("#/admin/schedules", "Schedules", "clock")}
           {isAdmin && link("#/admin/recipients", "Email reports", "mail")}
           {isAdmin && link("#/admin/audit", "Audit", "list")}
+          {isAdmin && link("#/admin/data-quality", "Data Quality", "shield")}
         </nav>
         <div className="who">
           <a className="name" href="#/account" title="Your account and password">{user.name}</a>
@@ -159,12 +163,12 @@ export default function App() {
             {ROLE_LABEL[user.role] || user.role}{user.role === "plant_user" && user.plants?.length ? ` · ${user.plants.length <= 3 ? user.plants.map(p => p.toUpperCase()).join(", ") : `${user.plants.length} plants`}` : ""}</span>}
           <button className="ghost theme-btn" onClick={toggleTheme} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
             title={theme === "dark" ? "Light theme" : "Dark theme"}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-          <HelpMenu showAtLogin={user.show_tour !== false} onTour={() => setTourOpen(true)} onToggleLogin={saveTourPref} />
-          <button className="ghost" onClick={() => { setTourOpen(false); setToken(null); setUser(null); setNotice(""); location.hash = "#/login"; }}><Icon name="logout" />Log out</button>
+          <HelpMenu onTour={() => setTourUserId(user.id)} />
+          <button className="ghost" onClick={() => { closeTour(); setToken(null); setUser(null); setNotice(""); location.hash = "#/login"; }}><Icon name="logout" />Log out</button>
         </div>
       </header>
-      <main id="main" ref={mainRef} tabIndex={-1}>{body}</main>
-      {tourOpen && <Tour user={user} isAdmin={isAdmin} isSuper={isSuper} isGso={isGso} onClose={closeTour} />}
+      <main id="main" ref={mainRef} tabIndex={-1} key={`${user.id}:${user.role}:${user.plants?.join(",")}`}>{body}</main>
+      {tourUserId === user.id && <Tour key={user.id} user={user} isAdmin={isAdmin} isSuper={isSuper} isGso={isGso} onClose={closeTour} />}
     </div>
   );
 }

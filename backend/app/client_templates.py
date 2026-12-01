@@ -19,9 +19,10 @@ MMF template: one sheet per parameter plus an Anomaly Report.
   stations' real readings. An interval with no reading is written as 0, highlighted, and listed in the
   Anomaly Report ("Zero fallback"); those zeros are never counted in any average.
 
-Intervals: forecasts 15 or 60 minutes (60 = mean of the hour's 15-minute points); MMF 5, 15 or 60 minutes
+Intervals: forecasts 15 or 60 minutes (60 = mean of the hour's 15-minute points); MMF 5, 10, 30 or 60 minutes
 (mean of the readings in each interval).
 """
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -29,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import now_local
+from .quality_rules import FORECAST_FIELD, active_rules, matching_rules, rule_violation
 from .validation import MMF_PARAMETERS
 
 DATA_TYPE = {"rolling": "Rolling", "dayahead": "Day Ahead", "weekahead": "Week Ahead",
@@ -80,7 +82,10 @@ def generated() -> str:
 
 
 FORECAST_INTERVALS = (15, 60)
-MMF_INTERVALS = (5, 15, 60)
+MMF_INTERVALS = (5, 10, 30, 60)
+MMF_DEFAULT_INTERVAL = MMF_INTERVALS[0]
+# Keep existing recipient lists and bookmarked 15-minute downloads working.
+MMF_SUPPORTED_INTERVALS = (*MMF_INTERVALS, 15)
 
 
 def period_of(t: datetime, minutes: int = 15) -> int:
@@ -119,7 +124,7 @@ async def _plants(s: AsyncSession, cte: str, params: dict, category: str, only_s
 
 async def forecast_template(s: AsyncSession, cte: str, params: dict, category: str, latest: bool,
                             interval: int = 15, submission_at: datetime | None = None,
-                            only_selected: bool = False) -> TSheet:
+                            only_selected: bool = False) -> list[TSheet]:
     """submission_at puts every selected call under one submission time (a Retrieve now run, shown like a
     scheduled submission)."""
     plants = await _plants(s, cte, params, category, only_selected)
@@ -161,15 +166,24 @@ async def forecast_template(s: AsyncSession, cte: str, params: dict, category: s
                     if v is not None:
                         acc[i].append(v)
             grid[sub] = {h: [mean(a) if a else None for a in acc] for h, acc in hours.items()}
-    rows = []
+    rules = await active_rules(s, "ddq")
+    rows, anomalies = [], []
     for sub in sorted(grid):
         for st in sorted(grid[sub]):
-            rows.append([dmy(sub), st.year, st.month, st.day, period_of(st, interval), *grid[sub][st]])
+            values = grid[sub][st]
+            rows.append([dmy(sub), st.year, st.month, st.day, period_of(st, interval), *values])
+            if rules and len(anomalies) < MAX_ANOMALIES:
+                for plant, value in zip(plants, values):
+                    for rule in rules:
+                        issue = rule_violation(rule, value)
+                        if issue and len(anomalies) < MAX_ANOMALIES:
+                            anomalies.append([dmy(sub), dmy(st), plant["mnemonic"].upper(), FORECAST_FIELD,
+                                              value, f"CFG-{rule.id:03}", rule.name, issue])
     subs = sorted(grid)
     slots = sorted({st for g in grid.values() for st in g})
     last_slot = slots[-1] + timedelta(minutes=interval) - INTERVAL if slots else None
     label = DATA_TYPE[category]
-    return TSheet(
+    sheet = TSheet(
         name=label, title=FORECAST_TITLE,
         info_headers=["Data Type", "Submission Date & Time", "Data Interval", "Data Timestamp Range"],
         info_values=[label, span(subs[0], subs[-1]) if subs else "-", interval_label(interval),
@@ -179,10 +193,36 @@ async def forecast_template(s: AsyncSession, cte: str, params: dict, category: s
                  TCol("Day", "int", 8), TCol("Period", "int", 8)]
                 + [TCol(p["mnemonic"].upper(), "num", 11) for p in plants],
         rows=rows, freeze_cols=5)
+    if not rules:
+        return [sheet]
+    return [sheet, TSheet(
+        name="Anomaly Report", title="ANOMALY REPORT", info_headers=sheet.info_headers,
+        info_values=sheet.info_values, generated=sheet.generated,
+        columns=[TCol("Submission Date & Time", "text", 22), TCol("Data Timestamp", "text", 22),
+                 TCol("LSS", "text", 12), TCol("Parameter", "text", 18), TCol("Report Value", "num", 14),
+                 TCol("Rule Code", "text", 14), TCol("Rule Name", "text", 27), TCol("Anomaly Detail", "text", 38)],
+        rows=anomalies, freeze_cols=3,
+        note=f"Only the first {MAX_ANOMALIES:,} anomalies are listed." if len(anomalies) >= MAX_ANOMALIES else None)]
+
+
+def mmf_slots(start: datetime | None, end: datetime | None, buckets: list[datetime], interval: int) -> list[datetime]:
+    step = timedelta(minutes=interval)
+    first = floor_to(start, interval) if start else (min(buckets) if buckets else None)
+    last = floor_to(end, interval) if end else (max(buckets) if buckets else None)
+    # A bounded range ending on a boundary stops before the next period.
+    if start is not None and end is not None and end > start and last == end:
+        last -= step
+    if first is None or last is None or last < first:
+        return []
+    count = (last - first) // step + 1
+    if count > MAX_HR:
+        raise ValueError(f"The MMF template allows at most {MAX_HR:,} interval columns; narrow the retrieval time "
+                         "or use a longer interval.")
+    return [first + i * step for i in range(count)]
 
 
 async def mmf_template(s: AsyncSession, cte: str, params: dict, start: datetime | None, end: datetime | None,
-                       whole_fleet: bool, interval: int = 15, source: str = "station",
+                       whole_fleet: bool, interval: int = MMF_DEFAULT_INTERVAL, source: str = "station",
                        only_selected: bool = False) -> list[TSheet]:
     plants = await _plants(s, cte, params, "mmf", only_selected)
     data = (await s.execute(text(
@@ -206,17 +246,11 @@ async def mmf_template(s: AsyncSession, cte: str, params: dict, start: datetime 
             continue
         seen_reading.add((param, plant_id, st_no, t))
         acc.setdefault((param, plant_id, st_no, floor_to(t, interval)), []).append(v)
+    rules = await active_rules(s, "mmf")
     buckets = [k[3] for k in acc]
-    first = floor_to(start, interval) if start else (min(buckets) if buckets else None)
-    last = floor_to(end, interval) if end else (max(buckets) if buckets else None)
-    if first is None or last is None or last < first:
-        hrs: list[datetime] = []
-    else:
-        n = int((last - first) / step) + 1
-        if n > MAX_HR:
-            raise ValueError(f"The MMF template allows at most {MAX_HR:,} interval columns; narrow the retrieval time "
-                             "or use a longer interval.")
-        hrs = [first + i * step for i in range(n)]
+    if any(rule.check_missing for rule in rules):
+        buckets.extend(floor_to(t, interval) for pid, _, _, _, t, _ in data if pid in stations and t is not None)
+    hrs = mmf_slots(start, end, buckets, interval)
 
     scope = "All LSS plants (fleet)" if whole_fleet else f"{len(plants)} selected LSS plant(s)"
     sub_span = span(polled[0], polled[1], seconds=False)
@@ -225,7 +259,14 @@ async def mmf_template(s: AsyncSession, cte: str, params: dict, start: datetime 
     value_source = "Average of MMF stations" if source == "average" else "Individual MMF"
     gen = generated()
     sheets, anomalies = [], []
-    for param in sorted(set(MMF_PARAMETERS) | params_seen):
+    parameters = set(MMF_PARAMETERS) | params_seen
+    # Include an explicitly requested, wholly missing parameter in the anomaly check.
+    # Use the stored spelling where the same parameter appeared in a feed.
+    observed = {param.casefold() for param in parameters}
+    parameters.update(rule.parameter for rule in rules
+                      if rule.check_missing and rule.parameter != "*" and rule.parameter.casefold() not in observed)
+    for param in sorted(parameters):
+        checks = matching_rules(rules, "mmf", param)
         rows, replaced = [], set()
         for p in plants:
             sts = sorted(stations[p["id"]]) or [1]
@@ -235,8 +276,16 @@ async def mmf_template(s: AsyncSession, cte: str, params: dict, start: datetime 
                 for i, h in enumerate(hrs):
                     # Each station's interval mean, then (for Average) the mean across stations that reported.
                     per = [mean(acc[(param, p["id"], x, h)]) for x in members if acc.get((param, p["id"], x, h))]
-                    if per:
-                        vals.append(mean(per))
+                    value = mean(per) if per else None
+                    if len(anomalies) < MAX_ANOMALIES:
+                        for rule in checks:
+                            issue = rule_violation(rule, value)
+                            if issue and len(anomalies) < MAX_ANOMALIES:
+                                anomalies.append([param, dmy(h, False), p["mnemonic"].upper(), label, value,
+                                                  value if value is not None else 0, f"CFG-{rule.id:03}", rule.name,
+                                                  issue, "Flag only", "Configured report rule"])
+                    if value is not None:
+                        vals.append(value)
                         continue
                     vals.append(0)
                     replaced.add((len(rows), i + 2))
@@ -290,7 +339,7 @@ def to_xlsx(sheets: list[TSheet]) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
     for sh in sheets:
-        ws = wb.create_sheet(sh.name[:31])
+        ws = wb.create_sheet(re.sub(r"[\\/*?:\[\]\x00-\x1f]", "_", sh.name)[:31])
         ncols = max(len(sh.columns), len(sh.info_headers), 2)
         ws.cell(1, 1, sh.title).font = title_font
         for c in range(1, ncols + 1):
@@ -309,6 +358,8 @@ def to_xlsx(sheets: list[TSheet]) -> bytes:
         for r, row in enumerate(sh.rows, 7):
             for i, v in enumerate(row, 1):
                 c = ws.cell(r, i, v)
+                if isinstance(v, str):
+                    c.data_type = "s"
                 c.font, c.border = body_font, border
                 if (r - 7, i - 1) in sh.replaced:
                     c.fill, c.font = repl_fill, repl_font

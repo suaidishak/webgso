@@ -34,6 +34,7 @@ from ..colfilter import py_match, sql_condition
 from .. import client_templates as ct
 from ..db import SessionLocal, get_session
 from .. import soap
+from ..validation import mmf_range_fields
 from ..flatten import ROW_KEY, flatten, flatten_text
 from ..models import CATEGORIES, AppUser, Plant, PollRun
 
@@ -314,7 +315,15 @@ async def rows(f: Filters = Depends(filters), limit: int = Query(100, ge=1, le=1
     total = (await s.execute(text(_count_sql(sql)), {**params, **extra})).scalar_one()
     data = (await s.execute(text(f"{sql} ORDER BY {order} LIMIT :limit OFFSET :offset"),
                             {**params, **extra, "limit": limit, "offset": offset})).mappings().all()
-    return {"columns": _cols_out(COLS[f.view]), "rows": [dict(r) for r in data], "total": total,
+    report_rows = [dict(r) for r in data]
+    columns = _cols_out(COLS[f.view])
+    if f.view == "mmf":
+        for row in report_rows:
+            row.update(mmf_range_fields(row["parameter"], row["value"], row["unit"]))
+        for col in columns:
+            if col["key"] == "poll_valid":
+                col["label"] = "Submission valid"
+    return {"columns": columns, "rows": report_rows, "total": total,
             "polls": polls, "truncated": False}
 
 
@@ -404,9 +413,9 @@ async def _template_sheets(f: Filters, user: AppUser, s: AsyncSession, interval:
         tf = Filters(**{**f.__dict__, "view": "mmf", "categories": ["mmf"]})
         cte, params = await _selection(tf, user, s)
         try:
-            iv = interval or 15
-            if iv not in ct.MMF_INTERVALS:
-                raise HTTPException(400, "MMF interval must be 5, 15 or 60 minutes")
+            iv = ct.MMF_DEFAULT_INTERVAL if interval is None else interval
+            if iv not in ct.MMF_SUPPORTED_INTERVALS:
+                raise HTTPException(400, "MMF interval must be 5, 10, 30 or 60 minutes")
             return category, await ct.mmf_template(s, cte, params, f.start, f.end, not f.plants and not scoped, iv,
                                                    "average" if source == "average" else "station", scoped)
         except ValueError as e:
@@ -420,7 +429,7 @@ async def _template_sheets(f: Filters, user: AppUser, s: AsyncSession, interval:
     if f.run:  # a Retrieve now run reads like one scheduled submission, at the minute it started
         run = await s.get(PollRun, f.run)
         at = run.started_at.replace(second=0, microsecond=0) if run else None
-    return category, [await ct.forecast_template(s, cte, params, category, f.latest, iv, at, scoped)]
+    return category, await ct.forecast_template(s, cte, params, category, f.latest, iv, at, scoped)
 
 
 def _sheet_out(sh: ct.TSheet, offset: int = 0, limit: int | None = None) -> dict:

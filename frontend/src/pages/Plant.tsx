@@ -39,28 +39,72 @@ function Forecast({ mnem, cat }: { mnem: string; cat: string }) {
   );
 }
 
+type MmfReading = {
+  station: number; parameter: string; time: string | null; value: number | null;
+  unit: string | null; standard: boolean; range_issue: string | null; near_limit: string | null; within_range: string | null;
+};
+type MmfLatest = {
+  attempt: { id: number; started_at: string; http_status: number | null; latency_ms: number;
+    is_valid: boolean; minor_flags: number; raw_response_id: number | null } | null;
+  readings: MmfReading[];
+  flags: Flag[];
+};
+
 function Mmf({ mnem }: { mnem: string }) {
-  const [d, setD] = useState<any>(null);
-  useEffect(() => { api(`/plants/${mnem}/mmf/latest`).then(setD); }, [mnem]);
+  const [d, setD] = useState<MmfLatest | null>(null);
+  useEffect(() => { api<MmfLatest>(`/plants/${mnem}/mmf/latest`).then(setD); }, [mnem]);
   if (!d) return <p className="muted">Loading…</p>;
   if (!d.attempt) return <p className="muted">No MMF submission yet.</p>;
-  const stations = Array.from(new Set<number>(d.readings.map((r: any) => r.station))).sort();
-  const params: Record<string, any> = {};
-  d.readings.forEach((r: any) => { (params[r.parameter] ||= { unit: r.unit, time: r.time, standard: r.standard, v: {} }).v[r.station] = r.value; });
+  const hasWarnings = d.attempt.is_valid && d.attempt.minor_flags > 0;
+  const stations = Array.from(new Set(d.readings.map(r => r.station))).sort((a, b) => a - b);
+  const readingsByTime = new Map<string, { reading: MmfReading; byStation: Map<number, MmfReading[]> }>();
+  for (const reading of d.readings) {
+    const key = JSON.stringify([reading.parameter, reading.time, reading.unit]);
+    let row = readingsByTime.get(key);
+    if (!row) {
+      row = { reading, byStation: new Map() };
+      readingsByTime.set(key, row);
+    }
+    const values = row.byStation.get(reading.station);
+    if (values) values.push(reading);
+    else row.byStation.set(reading.station, [reading]);
+  }
   return (
     <>
       <div className="facts">
         <div><span>Retrieved at</span>{fmt(d.attempt.started_at)}</div>
         <div><span>HTTP</span>{d.attempt.http_status ?? "—"} in {d.attempt.latency_ms} ms</div>
-        <div><span>Status</span><b className={d.attempt.is_valid ? "good" : "bad"}>{d.attempt.is_valid ? "Valid" : "Non-compliant"}</b></div>
+        <div><span>Status</span><b className={hasWarnings ? "amber-text" : d.attempt.is_valid ? "good" : "bad"}>
+          {hasWarnings ? "MMF warnings" : d.attempt.is_valid ? "Valid" : "Non-compliant"}
+        </b></div>
         {d.attempt.raw_response_id && <div><span>Evidence</span><a href={`#/attempt/${d.attempt.id}`}>Inspect raw JSON #{d.attempt.raw_response_id}</a></div>}
       </div>
+      {d.readings.some(r => r.range_issue || r.near_limit || r.within_range) && <p className="small">
+        <span className="bad">Red values are outside the allowed MMF range.</span>{" "}
+        <span className="amber-text">Yellow values are in the outer 5% of a bounded range.</span>{" "}
+        <span className="good">Green values are comfortably within range.</span>
+      </p>}
       {stations.length > 0 && (
         <div className="table-wrap"><table>
           <thead><tr><th>Parameter</th><th>Unit</th><th>Time</th>{stations.map(s => <th key={s} className="num">MMF{s}</th>)}</tr></thead>
-          <tbody>{Object.entries(params).map(([p, x]: any) => (
-            <tr key={p} className={x.standard ? "" : "muted"}><td>{p}{!x.standard && " (extra)"}</td><td>{x.unit}</td><td>{fmt(x.time).slice(11)}</td>
-              {stations.map(s => <td key={s} className="num">{x.v[s] ?? "—"}</td>)}</tr>
+          <tbody>{Array.from(readingsByTime, ([key, { reading, byStation }]) => (
+            <tr key={key} className={reading.standard ? "" : "muted"}>
+              <td>{reading.parameter}{!reading.standard && " (extra)"}</td><td>{reading.unit}</td><td>{fmt(reading.time)}</td>
+              {stations.map(s => <td key={s} className="num">{byStation.get(s)?.map((r, i) => {
+                const hint = r.range_issue ? `Outside allowed range ${r.range_issue}`
+                  : r.near_limit ? `Near limit · allowed range ${r.near_limit}`
+                  : r.within_range ? `Within allowed range ${r.within_range}` : "";
+                return (
+                  <div key={i}>
+                    {hint ? (
+                      <span className={`hl mmf-range-value ${r.range_issue ? "out-of-range bad" : r.near_limit ? "minor amber-text" : "within-range good"}`} title={hint}>
+                        {r.value}<span className="sr-only">{` (${hint})`}</span>
+                      </span>
+                    ) : r.value ?? "—"}
+                  </div>
+                );
+              }) ?? "—"}</td>)}
+            </tr>
           ))}</tbody>
         </table></div>
       )}

@@ -156,6 +156,7 @@ export default function Reports({ query }: { query: string }) {
   };
 
   const viewInfo = VIEWS.find(v => v.id === f.view)!;
+  const isMmfReadings = f.view === "mmf";
   const isTpl = f.fmt === "template";
   // The template always shows one API: forecasts in the DDQ layout, MMF in the MMF workbook.
   const tplCat = f.category === "all" ? "dayahead" : f.category;
@@ -228,6 +229,10 @@ export default function Reports({ query }: { query: string }) {
       </div>
       <p className="muted small report-hint">{viewInfo.hint} Times are Malaysia time (MYT).{page?.truncated && <b className="bad"> {f.view === "wide" ? "Only the first 300 submissions are shown as columns." : "Only the first 2,000 submissions are flattened in this view."} Narrow the time range or plants, or tick Latest poll only, to see the rest.</b>}</p>
 
+      {isMmfReadings && <p className="muted small report-hint"><span className="bad">Red values are outside the allowed MMF range.</span>{" "}
+        <span className="amber-text">Yellow values are in the outer 5% of a bounded range.</span>{" "}
+        <span className="good">Green values are comfortably within range.</span>{" "}
+        <b>Submission valid</b> describes the retrieval. A valid submission may include range warnings.</p>}
       {err && <div className="error" role="alert">{err}</div>}
       {!page && loading && <Skeleton rows={8} />}
       {page && (total === 0 && !Object.keys(f.cf).length ? (
@@ -237,6 +242,18 @@ export default function Reports({ query }: { query: string }) {
         <>
           <Sheet columns={page.columns} rows={page.rows} offset={offset} storageKey={f.view === "json" || f.view === "wide" ? `${f.view}:${f.category}` : f.view}
             sort={sort} onSort={sortBy} loading={loading}
+            cellClass={isMmfReadings ? (r, c) => {
+              if (page.columns[c].key !== "value") return "";
+              const row = page.rows[r];
+              return row.range_issue ? "mmf-out-of-range" : row.near_limit ? "mmf-near-limit" : row.within_range ? "mmf-within-range" : "";
+            } : undefined}
+            cellHint={isMmfReadings ? (r, c) => {
+              if (page.columns[c].key !== "value") return undefined;
+              const row = page.rows[r];
+              if (row.range_issue) return `Outside allowed range ${row.range_issue}`;
+              if (row.near_limit) return `Near limit · allowed range ${row.near_limit}`;
+              return row.within_range ? `Within allowed range ${row.within_range}` : undefined;
+            } : undefined}
             filters={f.cf} onFilter={(k, v) => { const cf = { ...f.cf }; if (v) cf[k] = v; else delete cf[k]; set({ cf }); }}
             display={(c, v) => (c.key === "plant" && typeof v === "string" ? v.toUpperCase() : cellText(v, c.type))}
             cellLink={(r, c) => {

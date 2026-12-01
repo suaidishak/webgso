@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, CATS, CAT_LABEL, fmt } from "../api";
 import Icon, { Skeleton, Spinner } from "../Icon";
+import { PlantLogoSettings } from "../PlantBrand";
 import { BulkBar, NO_REGION, PageCheck, Pager, invalidatePlantIndex, regionsOf, usePlantIndex, useQueryState } from "../components";
 
 type Endpoint = { category: string; url: string; enabled: boolean; note: string | null; polled?: boolean; off_reason?: string | null;
@@ -654,6 +655,7 @@ export function PlantForm({ mnem }: { mnem?: string }) {
             <label className="field">Notes<input value={f.notes} onChange={e => set("notes", e.target.value)} /></label>
           </div>
           <datalist id="plant-regions">{regions.map(r => <option key={r} value={r} />)}</datalist>
+          {mnem && <PlantLogoSettings key={mnem} mnemonic={mnem} />}
         </section>
 
         <section className="card">

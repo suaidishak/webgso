@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { api, setToken } from "../api";
-import { Spinner } from "../Icon";
+import Icon, { Spinner } from "../Icon";
 
-/** GSO-branded frame shared by sign-in and registration: brand panel + form. */
+/** Frame shared by sign-in and registration. */
 function AuthShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="auth">
       <div className="auth-frame">
         <aside className="auth-brand">
-          <div className="auth-plate"><img className="auth-logo" src="/brand/gso-logo.png" alt="Grid System Operator" width={226} height={100} /></div>
+          <div className="auth-plate"><img className="auth-logo" src="/brand/sae-logo.png" alt="SAE Malaysia" width={461} height={219} /></div>
           <div className="auth-pitch">
             <h2>Solar Data Platform</h2>
             <p>Forecast and MMF data from every Large Scale Solar plant, collected, checked against the web service spec and kept in one place.</p>
@@ -18,11 +18,10 @@ function AuthShell({ children }: { children: React.ReactNode }) {
               <li>Reports and CSV export for each plant</li>
             </ul>
           </div>
-          <p className="auth-foot">Grid System Operator · Malaysia</p>
+          <p className="auth-foot">SAE Malaysia</p>
         </aside>
         <div className="auth-main">
-          <img className="auth-logo-sm logo-light" src="/brand/gso-logo.png" alt="Grid System Operator" width={170} height={75} />
-          <img className="auth-logo-sm logo-dark" src="/brand/gso-logo-dark.png" alt="Grid System Operator" width={170} height={75} />
+          <div className="auth-plate auth-plate-sm"><img className="auth-logo" src="/brand/sae-logo.png" alt="SAE Malaysia" width={461} height={219} /></div>
           {children}
         </div>
       </div>
@@ -30,7 +29,7 @@ function AuthShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function Login({ onLogin, notice = "" }: { onLogin: () => void; notice?: string }) {
+export function Login({ onLogin, notice = "" }: { onLogin: (showTourOnLogin: boolean) => void; notice?: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
@@ -38,11 +37,11 @@ export function Login({ onLogin, notice = "" }: { onLogin: () => void; notice?: 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); setErr(""); setBusy(true);
     try {
-      const r = await api<{ token: string }>("/auth/login", { method: "POST", body: { email, password } });
+      const r = await api<{ token: string; show_tour_on_login: boolean }>("/auth/login", { method: "POST", body: { email, password } });
       setToken(r.token);
       // Back to the page the user was on when the session ended (not the login or register page).
       if (/^#\/(login|register)?$/.test(location.hash) || !location.hash) location.hash = "#/";
-      onLogin();
+      onLogin(r.show_tour_on_login === true);
     } catch (x: any) { setErr(x.message); }
     setBusy(false);
   };
@@ -51,8 +50,20 @@ export function Login({ onLogin, notice = "" }: { onLogin: () => void; notice?: 
       <form className="auth-form" onSubmit={submit}>
         <div><h1>Sign in</h1><p className="muted">Use your work account for the GSO Solar Data Platform.</p></div>
         {notice && !err && <div className="notice-box" role="status">{notice}</div>}
-        <label>Email<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required autoFocus /></label>
-        <label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label>
+        <div className="login-fields">
+          <label className="login-field login-field-email">
+            <span className="sr-only">Email</span>
+            <Icon name="mail" />
+            <input type="email" name="email" placeholder="Email" autoComplete="username"
+              value={email} onChange={e => setEmail(e.target.value)} required autoFocus />
+          </label>
+          <label className="login-field login-field-password">
+            <span className="sr-only">Password</span>
+            <Icon name="lock" />
+            <input type="password" name="password" placeholder="Password" autoComplete="current-password"
+              value={password} onChange={e => setPassword(e.target.value)} required />
+          </label>
+        </div>
         {err && <div className="error" role="alert">{err}</div>}
         <button disabled={busy}>{busy ? <><Spinner />Signing in…</> : "Sign in"}</button>
         <p className="muted small">No account? <a href="#/register">Register</a>. SAE Malaysia approves new accounts.</p>

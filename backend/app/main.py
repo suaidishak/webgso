@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from .config import get_settings, now_local
 from .db import engine
-from .routers import admin, auth, data, emails, reports
+from .routers import admin, auth, data, emails, quality, reports
 from .seed import init_db
 from .simulated import autoload
 
@@ -34,7 +34,7 @@ app = FastAPI(title="GSO Solar Data Platform (beta)", version="0.1.0", lifespan=
               docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
-for r in (auth.router, data.router, admin.router, emails.router, reports.router):
+for r in (auth.router, data.router, admin.router, emails.router, reports.router, quality.router):
     app.include_router(r, prefix="/api/v1")
 
 

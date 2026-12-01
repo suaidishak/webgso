@@ -76,9 +76,14 @@ async def login(body: LoginIn, request: Request, s: AsyncSession = Depends(get_s
     if user.status != "active":
         await s.commit()
         raise HTTPException(403, "Your account is disabled")
+    # Lock the row so concurrent sign-ins cannot both be the first.
+    last_login_at, show_tour = (await s.execute(
+        select(AppUser.last_login_at, AppUser.show_tour).where(AppUser.id == user.id).with_for_update()
+    )).one()
+    show_tour_on_login = last_login_at is None and show_tour
     user.last_login_at = now
     await s.commit()
-    return {"token": make_token(user), "user": user_out(user)}
+    return {"token": make_token(user), "user": user_out(user), "show_tour_on_login": show_tour_on_login}
 
 
 @router.get("/me")
@@ -90,7 +95,7 @@ async def me(user: AppUser = Depends(current_user), s: AsyncSession = Depends(ge
 
 @router.put("/me/tour")
 async def set_tour(body: TourIn, user: AppUser = Depends(current_user), s: AsyncSession = Depends(get_session)):
-    """Save whether the guided tour opens at login. Stored per user so it follows them across browsers."""
+    """Save whether the account is eligible for the first-login tour."""
     u = await s.get(AppUser, user.id)
     u.show_tour = body.show
     await s.commit()

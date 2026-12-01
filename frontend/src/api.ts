@@ -18,16 +18,16 @@ export const setToken = (t: string | null) => {
 
 export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; cache?: RequestCache; file?: File } = {}): Promise<T> {
+  const headers: Record<string, string> = { "content-type": opts.file ? "application/octet-stream" : "application/json" };
   const t = getToken();
   if (t) headers.authorization = `Bearer ${t}`;
   const res = await fetch(`/api/v1${path}`, {
-    method: opts.method || "GET", headers, body: opts.body ? JSON.stringify(opts.body) : undefined,
+    method: opts.method || "GET", headers, cache: opts.cache, body: opts.file ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
   });
   // The session is gone (expired, disabled, or logged out in another tab): drop it and let the app show
   // the sign-in screen, which returns to this page afterwards. Wrong-password logins are not affected.
-  if (res.status === 401 && !path.startsWith("/auth/login")) {
+  if (res.status === 401 && getToken() === t && !path.startsWith("/auth/login")) {
     setToken(null);
     window.dispatchEvent(new Event(SESSION_ENDED));
   }
@@ -40,6 +40,9 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 }
 
 export const fmt = (s?: string | null) => (s ? s.replace("T", " ").slice(0, 16) : "—");
+export const MMF_REPORT_INTERVALS = [5, 10, 30, 60];
+export const mmfIntervalLabel = (n: number) => `${n === 60 ? "1 hour" : `${n} minutes`} · ${1440 / n} periods/day`;
+
 export const CATS = ["rolling", "dayahead", "weekahead", "fourmonthsahead", "mmf"] as const;
 export const CAT_LABEL: Record<string, string> = {
   rolling: "Rolling", dayahead: "Day-ahead", weekahead: "Week-ahead", fourmonthsahead: "4-months", mmf: "MMF",

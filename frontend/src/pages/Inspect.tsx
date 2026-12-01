@@ -3,7 +3,7 @@ import { api, download, CAT_LABEL, fmt } from "../api";
 import Icon, { Skeleton } from "../Icon";
 
 /* Raw response inspector: shows the exact JSON a plant returned, with every place that caused a
-   compliance finding highlighted (red = major, amber = minor). Findings are listed on the right;
+   compliance finding highlighted. Major findings and out-of-range MMF values are red. Other minor findings are amber.
    clicking one focuses it and steps through its locations. */
 
 type Flag = { id: number; rule: string; severity: "major" | "minor"; message: string; paths: string[]; whole_response: boolean; detail: any };
@@ -126,12 +126,14 @@ export default function Inspect({ id, embedded = false, canPoll = false }: { id:
   if (err) return <div className="error" role="alert">{err}</div>;
   if (!d) return <Skeleton rows={embedded ? 4 : 10} />;
   const a = d.attempt;
-  const sevOf = (fis: number[]) => (fis.some(i => flags[i].severity === "major") ? "major" : "minor");
+  const isRangeFinding = (f: Flag) => a.category === "mmf" && f.rule === "OUT_OF_RANGE";
   const tip = (fis: number[]) => fis.map(i => `[${flags[i].severity.toUpperCase()}] ${flags[i].rule}: ${flags[i].message}`).join("\n");
   const cls = (fis: number[] | undefined) => {
     if (!fis) return "";
     const focus = active === null || fis.includes(active);
-    return `hl ${sevOf(active !== null && focus ? [active] : fis)}${focus ? "" : " faint"}`;
+    const highlight = fis.some(i => isRangeFinding(flags[i])) ? "out-of-range"
+      : (active !== null && focus ? [active] : fis).some(i => flags[i].severity === "major") ? "major" : "minor";
+    return `hl ${highlight}${focus ? "" : " faint"}`;
   };
 
   const first = Math.max(0, Math.floor(scrollTop / ROW) - 30);
@@ -232,7 +234,7 @@ export default function Inspect({ id, embedded = false, canPoll = false }: { id:
               </div>
             );
           })}
-          <p className="muted small legend-note"><span className="hl major">red</span> major, <span className="hl minor">amber</span> minor. Hover a highlight for the reason.</p>
+          <p className="muted small legend-note"><span className="hl major">Red</span> marks major findings{a.category === "mmf" && " and readings outside the allowed range"}. <span className="hl minor">Amber</span> marks other minor findings. Hover a highlight for the reason.</p>
         </aside>
       </div>
     </>

@@ -6,7 +6,7 @@ as the rev5 payloads, so stored forecast slots compare directly with what plants
 from datetime import date, datetime, time
 
 from sqlalchemy import (
-    BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, Time,
+    BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, Time,
     UniqueConstraint, Index,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -43,7 +43,7 @@ class AppUser(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime)
     approved_by: Mapped[int | None] = mapped_column(Integer)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
-    # Guided tour opens at each login until the user ticks "Don't show this again".
+    # Account preference for whether the first successful login opens the guided tour.
     show_tour: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
     organisation: Mapped[Organisation | None] = relationship(lazy="joined")
@@ -97,6 +97,19 @@ class AuditEvent(Base):
     after: Mapped[dict | None] = mapped_column(JSONB)
 
 
+class DataQualityRule(Base):
+    __tablename__ = "data_quality_rule"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    api_type: Mapped[str] = mapped_column(String(3))
+    parameter: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text)
+    minimum: Mapped[float | None] = mapped_column(Float)
+    maximum: Mapped[float | None] = mapped_column(Float)
+    check_missing: Mapped[bool] = mapped_column(Boolean)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+
+
 # ---------------------------------------------------------------- plants
 class Plant(Base):
     __tablename__ = "plant"
@@ -126,6 +139,12 @@ class Plant(Base):
 
     endpoints: Mapped[list["PlantEndpoint"]] = relationship(back_populates="plant", lazy="selectin",
                                                            cascade="all, delete-orphan")
+
+
+class PlantLogo(Base):
+    __tablename__ = "plant_logo"
+    plant_id: Mapped[int] = mapped_column(ForeignKey("plant.id", ondelete="CASCADE"), primary_key=True)
+    png: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class PlantEndpoint(Base):
@@ -354,7 +373,7 @@ class RecipientList(Base):
     emails: Mapped[list[str]] = mapped_column(ARRAY(String(320)))
     categories: Mapped[list[str] | None] = mapped_column(ARRAY(String(30)))  # NULL = every API
     forecast_interval: Mapped[int] = mapped_column(Integer, default=15)  # 15 | 60
-    mmf_interval: Mapped[int] = mapped_column(Integer, default=15)  # 5 | 15 | 60
+    mmf_interval: Mapped[int] = mapped_column(Integer, default=5)  # 5 | 10 | 30 | 60, plus legacy 15
     mmf_source: Mapped[str] = mapped_column(String(10), default="station")  # station | average
     # Include simulated (fictitious) plants in this list's reports. Off by default.
     include_simulated: Mapped[bool] = mapped_column(Boolean, default=False)

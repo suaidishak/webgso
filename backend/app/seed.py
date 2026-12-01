@@ -124,7 +124,7 @@ UPGRADES = [
 
 
 async def init_db():
-    # API and worker start together; an advisory lock makes schema creation and seeding run once.
+    # Serialize schema upgrades and seeding if multiple API processes start together.
     async with engine.connect() as lock:
         await lock.execute(text("SELECT pg_advisory_lock(4242)"))
         try:

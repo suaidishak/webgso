@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, download } from "../api";
+import { api, download, MMF_REPORT_INTERVALS, mmfIntervalLabel } from "../api";
 import Icon, { Skeleton, Spinner } from "../Icon";
 import Sheet, { SheetCol } from "../Sheet";
 import { Pager } from "../components";
 
 /* The client's report templates, shown online as they will look in Excel and downloaded as .xlsx.
    Forecast APIs use the DDQ layout (one column per LSS); MMF uses one sheet per parameter (rows are
-   LSS + MMF station, HR1..HRn are 15-minute intervals) plus an Anomaly Report sheet. */
+   LSS + MMF station, HR1..HRn follow the selected interval) plus an Anomaly Report sheet. */
 
 type TSheet = {
   name: string; title: string; info_headers: string[]; info_values: string[]; generated: string; records: number;
@@ -17,8 +17,11 @@ type TPage = { category: string; sheets: { name: string; records: number }[]; sh
 
 const IV_KEY = "gso_tpl_opts";
 function loadOpts(): { fc: number; mmf: number; source: string } {
-  try { return { fc: 15, mmf: 15, source: "station", ...JSON.parse(localStorage.getItem(IV_KEY) || "{}") }; }
-  catch { return { fc: 15, mmf: 15, source: "station" }; }
+  const defaults = { fc: 15, mmf: MMF_REPORT_INTERVALS[0], source: "station" };
+  try {
+    const opts = { ...defaults, ...JSON.parse(localStorage.getItem(IV_KEY) || "{}") };
+    return { ...opts, mmf: MMF_REPORT_INTERVALS.includes(opts.mmf) ? opts.mmf : defaults.mmf };
+  } catch { return defaults; }
 }
 
 export default function ReportTemplate({ query: baseQuery, category, fileHint }: { query: string; category: string; fileHint: string }) {
@@ -64,7 +67,7 @@ export default function ReportTemplate({ query: baseQuery, category, fileHint }:
       <div className="report-bar tpl-opts">
         <label className="field"><span>Interval</span>
           <select value={isMmf ? opts.mmf : opts.fc} onChange={e => setOpt(isMmf ? { mmf: Number(e.target.value) } : { fc: Number(e.target.value) })}>
-            {(isMmf ? [5, 15, 60] : [15, 60]).map(n => <option key={n} value={n}>{n === 60 ? "1 hour" : `${n} minutes`}</option>)}
+            {(isMmf ? MMF_REPORT_INTERVALS : [15, 60]).map(n => <option key={n} value={n}>{isMmf ? mmfIntervalLabel(n) : n === 60 ? "1 hour" : `${n} minutes`}</option>)}
           </select>
         </label>
         {isMmf && (

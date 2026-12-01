@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import calendar
 import math
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, time
+
+from .config import get_settings
 
 SLOT = timedelta(minutes=15)
 MAJOR, MINOR = "major", "minor"
@@ -31,15 +34,35 @@ MMF_PARAMETERS = {
     "WindSpeed": "m/s", "WindDir": "°", "WindDirSD": "°", "Humidity": "%", "Precipitation": "mm/h",
     "AirPressure": "hPa", "AtmPressure": "atm", "PVTemperature": "°C",
 }
-MMF_RANGES = {
-    "HorIrradiance": (0, 1600), "IncIrradiance": (0, 1800), "TotRadiation": (0, 15000),
-    "AmbientTemp": (5, 50), "WindSpeed": (0, 60), "WindDir": (0, 359.999), "WindDirSD": (0, 360),
-    "Humidity": (0, 100), "Precipitation": (0, 300), "AirPressure": (800, 1100),
-    "AtmPressure": (0.7, 1.1), "PVTemperature": (0, 90),
+MMF_UNITS = {**MMF_PARAMETERS, "MWPerArea": "MW"}
+MMF_PARAMETER_NAMES = {
+    **{code.casefold(): code for code in MMF_UNITS},
+    "barometric pressure": "AirPressure",
+    "ambient air temperature": "AmbientTemp",
+    "atmospheric pressure": "AtmPressure",
+    "global irradiation on the module plane": "IncIrradiance",
+    "total global horizontal irradiance": "HorIrradiance",
+    "total global insolation": "TotRadiation",
+    "average pv module temperature": "PVTemperature",
+    "relative humidity": "Humidity",
+    "wind direction": "WindDir",
+    "standard deviation of wind direction": "WindDirSD",
+    "wind speed": "WindSpeed",
+    "mw per area": "MWPerArea",
 }
+MMF_RANGES: dict[str, tuple[float, float | None]] = {
+    "AirPressure": (912, 1115), "AmbientTemp": (15, 55), "AtmPressure": (0.9, 1.1),
+    "IncIrradiance": (0, 1200), "HorIrradiance": (0, 1200), "TotRadiation": (0, 12000),
+    "PVTemperature": (10, 90), "Precipitation": (0, 200), "Humidity": (30, 100),
+    "WindDir": (0, 360), "WindDirSD": (0, 360), "WindSpeed": (0, 15),
+    "MWPerArea": (0, None),
+}
+MMF_IRRADIANCE = {"HorIrradiance", "IncIrradiance"}
 UNIT_ALIASES = {"c": "°C", "degc": "°C", "°c": "°C", "o": "°", "deg": "°", "w/m^2": "W/m2", "w/m²": "W/m2",
-                "wh/m^2": "Wh/m2", "wh/m²": "Wh/m2", "mbar": "hPa"}
+                "w/m2": "W/m2", "wh/m2": "Wh/m2", "wh/m^2": "Wh/m2", "wh/m²": "Wh/m2",
+                "mbar": "hPa", "hpa": "hPa", "mw": "MW"}
 SENTINELS = {-3276.8, -9999.0, -999.0, 3276.7}
+MMF_SENTINELS = SENTINELS | {65535.0}
 MMF_MAX_AGE = timedelta(minutes=10)
 
 
@@ -122,7 +145,7 @@ def parse_ts(v) -> datetime | None:
     return dt
 
 
-def parse_number(v) -> tuple[float | None, str | None]:
+def parse_number(v, *, sentinels: set[float] = SENTINELS) -> tuple[float | None, str | None]:
     """Returns (value, problem). problem is 'string' for numeric strings, 'nan', 'sentinel' or 'bad'."""
     if isinstance(v, bool) or v is None:
         return None, "bad"
@@ -130,7 +153,7 @@ def parse_number(v) -> tuple[float | None, str | None]:
         f = float(v)
         if math.isnan(f) or math.isinf(f):
             return None, "nan"
-        return (None, "sentinel") if f in SENTINELS else (f, None)
+        return (None, "sentinel") if f in sentinels else (f, None)
     if isinstance(v, str):
         s = v.strip()
         if s.lower() in ("nan", "null", "", "-", "n/a", "inf", "-inf"):
@@ -141,7 +164,7 @@ def parse_number(v) -> tuple[float | None, str | None]:
             return None, "bad"
         if math.isnan(f) or math.isinf(f):
             return None, "nan"
-        if f in SENTINELS:
+        if f in sentinels:
             return None, "sentinel"
         return f, "string"
     return None, "bad"
@@ -371,6 +394,41 @@ def normalise_unit(u) -> str | None:
     return UNIT_ALIASES.get(s.lower(), s)
 
 
+def mmf_range_marker(parameter: str, value: float | None, unit: str | None) -> tuple[str, str] | None:
+    """Classify an MMF reading against its inclusive range and 5% warning bands."""
+    param = MMF_PARAMETER_NAMES.get(parameter.strip().casefold(), parameter)
+    limits = MMF_RANGES.get(param)
+    if limits is None or value is None or not math.isfinite(value):
+        return None
+    expected_unit = MMF_UNITS[param]
+    unit_matches = normalise_unit(unit) == expected_unit
+    if not unit_matches and param != "MWPerArea":
+        return None
+    low, high = limits
+    expected = f"{low:g}–{high:g}" if high is not None else f"≥ {low:g}"
+    label = f"{expected} {expected_unit}"
+    if value < low or (high is not None and value > high):
+        return "range_issue", label
+    if high is not None:
+        band = (high - low) * 0.05
+        if value <= low + band or value >= high - band:
+            return "near_limit", label
+    return ("within_range", label) if unit_matches else None
+
+
+def mmf_range_issue(parameter: str, value: float | None, unit: str | None) -> str | None:
+    marker = mmf_range_marker(parameter, value, unit)
+    return marker[1] if marker and marker[0] == "range_issue" else None
+
+
+def mmf_range_fields(parameter: str, value: float | None, unit: str | None) -> dict[str, str | None]:
+    fields: dict[str, str | None] = {"range_issue": None, "near_limit": None, "within_range": None}
+    marker = mmf_range_marker(parameter, value, unit)
+    if marker:
+        fields[marker[0]] = marker[1]
+    return fields
+
+
 def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
                  expected_stations: int | None = None) -> MmfResult:
     r = MmfResult()
@@ -404,11 +462,14 @@ def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
     seen_params: set[str] = set()
     param_path: dict[str, str] = {}
     stations: set[int] = set()
-    p_string, p_missing, p_unitfix, p_range, p_badunit, p_badtime = [], [], [], [], [], []
+    p_string, p_missing, p_unitfix, p_badunit, p_badtime, p_night = [], [], [], [], [], []
+    p_range: list[str] = []
+    range_limits: dict[str, str] = {}
     bad_units: set[str] = set()
-    newest: datetime | None = None
     time_paths: list[tuple[datetime, str]] = []
+    series: dict[tuple[str, int], list[tuple[datetime, str]]] = defaultdict(list)
     malformed: list[str] = []
+    cfg = get_settings()
     for i, item in enumerate(data):
         ip = f"/MMFResponse/MMFData/{i}"
         if not isinstance(item, dict):
@@ -416,45 +477,51 @@ def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
         param = item.get("Parameter")
         if not isinstance(param, str):
             continue
+        param = MMF_PARAMETER_NAMES.get(param.strip().casefold(), param)
         seen_params.add(param)
         param_path.setdefault(param, f"{ip}/Parameter")
+        expected_unit = MMF_UNITS.get(param)
         standard = param in MMF_PARAMETERS
         t = parse_ts(item.get("Time"))
         if t is None:
             p_badtime.append(f"{ip}/Time" if "Time" in item else ip)
         else:
             time_paths.append((t, f"{ip}/Time"))
-            if newest is None or t > newest:
-                newest = t
         raw_unit = item.get("Unit")
         unit = normalise_unit(raw_unit)
         if unit != raw_unit:
             p_unitfix.append(f"{ip}/Unit" if "Unit" in item else ip)
-        if standard and unit and unit != MMF_PARAMETERS[param]:
+        if expected_unit and unit != expected_unit:
             bad_units.add(f"{param}: {raw_unit}")
-            p_badunit.append(f"{ip}/Unit")
+            p_badunit.append(f"{ip}/Unit" if "Unit" in item else ip)
         for key, raw in item.items():
             if not (key.upper().startswith("MMF") and key[3:].isdigit()):
                 continue
             vp = f"{ip}/{key}"
             st_no = int(key[3:])
             stations.add(st_no)
-            val, problem = parse_number(raw)
+            val, problem = parse_number(raw, sentinels=MMF_SENTINELS)
             if problem == "string":
                 p_string.append(vp)
             elif problem in ("nan", "sentinel", "bad"):
                 p_missing.append(vp)
                 if problem == "bad" and len(malformed) < 5:
                     malformed.append(f"{param}/{key}={raw!r}")
-            if val is not None and standard:
-                lo, hi = MMF_RANGES[param]
-                if not lo <= val <= hi:
-                    p_range.append(vp)
+            if t is not None:
+                series[param, st_no].append((t, f"{ip}/Time"))
+            limit = mmf_range_issue(param, val, unit)
+            if limit is not None:
+                p_range.append(vp)
+                range_limits[param] = limit
+            if (val is not None and param in MMF_IRRADIANCE and unit == expected_unit and t is not None
+                    and val > cfg.mmf_night_irradiance_max
+                    and in_night_window(t.time(), cfg.mmf_night_start, cfg.mmf_night_end)):
+                p_night.append(vp)
             r.values.append(MmfValue(st_no, param, t, val, unit, standard))
 
     r.station_count = len(stations)
     missing_params = sorted(set(MMF_PARAMETERS) - seen_params)
-    extra_params = sorted(seen_params - set(MMF_PARAMETERS))
+    extra_params = sorted(seen_params - set(MMF_UNITS))
     if missing_params:
         flag("MISSING_PARAMETER", MINOR, f"{len(missing_params)} of 12 rev5 parameters missing: "
              + ", ".join(missing_params), {"missing": missing_params}, paths=["/MMFResponse/MMFData"])
@@ -471,7 +538,13 @@ def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
     if bad_units:
         flag("UNIT", MINOR, "Unexpected units: " + "; ".join(sorted(bad_units)), paths=p_badunit)
     if p_range:
-        flag("OUT_OF_RANGE", MINOR, f"{len(p_range)} values outside the plausible range", paths=p_range)
+        flag("OUT_OF_RANGE", MINOR, f"{len(p_range)} readings outside inclusive MMF limits: "
+             + ", ".join(f"{param} ({limit})" for param, limit in sorted(range_limits.items())),
+             {"limits": range_limits}, paths=p_range)
+    if p_night:
+        flag("NIGHT_IRRADIANCE", MINOR, f"{len(p_night)} night-time irradiance values above "
+             f"{cfg.mmf_night_irradiance_max:g} W/m² ({cfg.mmf_night_start:%H:%M}–{cfg.mmf_night_end:%H:%M} MYT)",
+             paths=p_night)
     if expected_stations and r.station_count < expected_stations:
         flag("STATION_COUNT", MAJOR, f"{r.station_count} stations reported, {expected_stations} expected",
              paths=["/MMFResponse/MMFData"])
@@ -479,16 +552,58 @@ def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
         flag("STATION_COUNT", MAJOR, "No MMF1..n station values", paths=["/MMFResponse/MMFData"])
     if p_badtime:
         flag("TIMESTAMP", MINOR, f"{len(p_badtime)} parameters have an unreadable Time", paths=p_badtime)
-    if newest is None:
+    p_future = [path for t, path in time_paths if t > retrieved_at]
+    if p_future:
+        flag("FUTURE_TIME", MINOR, f"{len(p_future)} measurement timestamps are after retrieval", paths=p_future)
+    for rule, message, paths in mmf_series_findings(series):
+        if paths:
+            flag(rule, MINOR, message, paths=paths)
+    newest = max((t for t, _ in time_paths if t <= retrieved_at), default=None)
+    if not time_paths:
         flag("STALE_MMF", MAJOR, "No readable measurement time", paths=["/MMFResponse/MMFData"])
-    elif retrieved_at - newest > MMF_MAX_AGE:
+    elif newest is not None and retrieved_at - newest > MMF_MAX_AGE:
         flag("STALE_MMF", MAJOR, f"Latest reading {newest:%Y-%m-%d %H:%M} is older than "
              f"{int(MMF_MAX_AGE.total_seconds() // 60)} min", {"latest": newest.isoformat()},
-             paths=[p for _, p in time_paths])
-    elif newest - retrieved_at > timedelta(minutes=5):
-        flag("FUTURE_TIME", MINOR, f"Reading time {newest:%H:%M} is in the future",
-             paths=[p for t, p in time_paths if t - retrieved_at > timedelta(minutes=5)])
+             paths=[p for t, p in time_paths if t <= retrieved_at])
     return r
+
+
+def in_night_window(local: time, start: time, end: time) -> bool:
+    if start <= end:
+        return start <= local < end
+    return local >= start or local < end
+
+
+def mmf_series_findings(
+    series: dict[tuple[str, int], list[tuple[datetime, str]]],
+) -> list[tuple[str, str, list[str]]]:
+    duplicate: set[str] = set()
+    out_of_order: set[str] = set()
+    irregular: set[str] = set()
+    for readings in series.values():
+        seen: dict[datetime, str] = {}
+        previous = None
+        for timestamp, path in readings:
+            if timestamp in seen:
+                duplicate.add(path)
+            else:
+                seen[timestamp] = path
+            if previous is not None and timestamp < previous:
+                out_of_order.add(path)
+            previous = timestamp
+
+        # Only compare a source's observed cadence when there are at least two gaps.
+        ordered = sorted(seen)
+        gaps = [b - a for a, b in zip(ordered, ordered[1:])]
+        if len(gaps) >= 2:
+            frequency = Counter(gaps)
+            cadence = min(frequency, key=lambda gap: (-frequency[gap], gap))
+            irregular.update(seen[timestamp] for timestamp, gap in zip(ordered[1:], gaps) if gap != cadence)
+    return [
+        ("DUPLICATE_TIME", "Duplicate timestamps for the same parameter and station", sorted(duplicate)),
+        ("OUT_OF_ORDER_TIME", "Timestamps are out of order for the same parameter and station", sorted(out_of_order)),
+        ("IRREGULAR_INTERVAL", "Reading intervals differ from the observed cadence", sorted(irregular)),
+    ]
 
 
 def days_in_month(d: datetime) -> int:

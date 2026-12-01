@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import mailer
 from ..auth import require_admin
-from ..client_templates import FORECAST_INTERVALS, MMF_INTERVALS
+from ..client_templates import FORECAST_INTERVALS, MMF_DEFAULT_INTERVAL, MMF_SUPPORTED_INTERVALS
 from ..config import now_local
 from ..db import get_session
 from ..models import CATEGORIES, AppUser, PollSchedule, RecipientList, ReportEmail
@@ -52,7 +52,7 @@ class ListIn(BaseModel):
     emails: list[str]
     categories: list[str] | None = None  # None = every API in the retrieval
     forecast_interval: int = 15
-    mmf_interval: int = 15
+    mmf_interval: int = MMF_DEFAULT_INTERVAL
     mmf_source: str = Field("station", pattern="^(station|average)$")
     include_simulated: bool = False
     enabled: bool = True
@@ -77,8 +77,8 @@ class ListIn(BaseModel):
                 self.categories = None
         if self.forecast_interval not in FORECAST_INTERVALS:
             raise ValueError("Forecast interval must be 15 or 60 minutes")
-        if self.mmf_interval not in MMF_INTERVALS:
-            raise ValueError("MMF interval must be 5, 15 or 60 minutes")
+        if self.mmf_interval not in MMF_SUPPORTED_INTERVALS:
+            raise ValueError("MMF interval must be 5, 10, 30 or 60 minutes")
         self.notes = (self.notes or "").strip() or None
         return self
 
@@ -162,15 +162,8 @@ class TestIn(BaseModel):
 
 async def _send_test(s: AsyncSession, admin: AppUser, to: list[str], rl: RecipientList | None) -> dict:
     now = now_local()
-    who = f"{rl.code} {rl.name}" if rl else "a single address"
-    subject = f"[GSO] Test email ({who})"
-    text_body = (f"This is a test email from the GSO Solar Data Platform, sent by {admin.name} at "
-                 f"{now:%d/%m/%Y %H:%M} (Malaysia time).\n\n"
-                 + (f"You are on recipient list {rl.code} ({rl.name}). After each scheduled retrieval of a schedule "
-                    "paired with this list you will receive the report in the client template.\n" if rl else
-                    "If you can read this, the email settings work.\n"))
-    html_body = "<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'>" + \
-        "".join(f"<p>{line}</p>" for line in text_body.strip().split("\n\n")) + "</div>"
+    subject, text_body, html_body = mailer.compose_test(
+        admin.name, now, rl, local_preview=mailer.smtp_status()["catcher"])
     e = ReportEmail(kind="test", recipient_list_id=rl.id if rl else None, list_code=rl.code if rl else None,
                     recipients=to, subject=subject, status="sending", attempts=1, created_at=now, created_by=admin.id)
     s.add(e)

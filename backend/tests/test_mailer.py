@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from app.mailer import CatSummary, attachment_name, build_message, compose, summarise, wanted_categories
+from app.mailer import CatSummary, attachment_name, build_message, compose, compose_test, summarise, wanted_categories
 from app.models import RecipientList
 from app.routers.emails import ListIn, clean_emails
 
@@ -27,8 +27,10 @@ def test_list_in_rules():
                                                                      "fourmonthsahead", "mmf"]).categories is None
     with pytest.raises(ValueError):
         ListIn(name="Empty", emails=[" "])
+    for interval in (5, 10, 30, 60, 15):  # existing 15-minute lists also remain editable
+        assert ListIn(name="MMF", emails=["x@example.com"], mmf_interval=interval).mmf_interval == interval
     with pytest.raises(ValueError):
-        ListIn(name="Bad interval", emails=["x@example.com"], mmf_interval=30)
+        ListIn(name="Bad interval", emails=["x@example.com"], mmf_interval=20)
 
 
 def test_summarise_sorts_out_valid_invalid_failed_skipped():
@@ -61,6 +63,22 @@ def test_compose_subject_and_body():
     subject, text_body, html_body = compose("MMF", due, rl, [bad], "http://x/#/")
     assert subject.endswith("8 plants, 2 issues")
     assert "&lt;bad&gt; shape" in html_body and "12 MMF interval(s)" in text_body
+
+
+def test_test_notification_renders_mime_alternatives_and_escapes_names():
+    sent_at = datetime(2026, 12, 1, 15, 36)
+    recipients = RecipientList(code="RL-001", name="Ops & <Forecast>")
+    subject, plain, styled = compose_test("Admin <SAE>", sent_at, recipients, local_preview=True)
+    assert subject == "SAE Malaysia | Email delivery test (RL-001)"
+    assert "Admin <SAE>" in plain and "Ops & <Forecast>" in plain
+    assert "Admin &lt;SAE&gt;" in styled and "Ops &amp; &lt;Forecast&gt;" in styled
+    assert "Mailpit" in plain and "Mailpit" in styled
+    msg = build_message(["preview@example.test"], subject, plain, styled)
+    assert msg.get_body(("html",)).get_content().startswith("<!doctype html>")
+    assert "01 Dec 2026, 15:36 MYT" in msg.get_body(("plain",)).get_content()
+
+    _, plain, _ = compose_test("Admin", sent_at, None, local_preview=False)
+    assert "Mailpit" not in plain and "No report is attached." in plain
 
 
 def test_attachment_names_follow_the_download_names():

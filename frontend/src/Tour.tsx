@@ -1,6 +1,5 @@
 /* Guided tour: a step-by-step bubble that walks a user through every page they can open.
-   Opens at each login until the user ticks "Don't show this again" (saved on their account),
-   and can be reopened anytime from the Help menu. Admin-only pages are skipped for other roles. */
+   Opens on the first login and can be reopened from Help. Admin-only pages are skipped for other roles. */
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { User } from "./api";
 import Icon from "./Icon";
@@ -62,7 +61,7 @@ const STEPS: Step[] = [
     title: "Reports",
     route: "#/reports", target: [nav("#/reports")],
     body: () => <p>Opens on the <b>client templates</b>: forecasts in the DDQ layout with one column per LSS, and MMF with one sheet per
-      parameter (each station or the average, at 5, 15 or 60 minutes; missing readings show as highlighted 0s). View them online or
+      parameter (each station or the average, at 5, 10, 30 or 60 minutes; missing readings show as highlighted 0s). View them online or
       <b> Download Excel</b>. <b>Table view</b> has every submitted point as a filterable table with CSV download.</p>,
   },
   {
@@ -129,12 +128,11 @@ function findTarget(sels?: string[]): HTMLElement | null {
   return null;
 }
 
-export default function Tour({ user, isAdmin, isSuper, isGso, onClose }: {
-  user: User; isAdmin: boolean; isSuper: boolean; isGso: boolean; onClose: (dontShow: boolean) => void;
+export default function Tour({ user, isAdmin, isSuper, isGso, onClose: close }: {
+  user: User; isAdmin: boolean; isSuper: boolean; isGso: boolean; onClose: () => void;
 }) {
   const steps = STEPS.filter(s => (!s.admin || isAdmin) && (!s.superOnly || isSuper));
   const [i, setI] = useState(0);
-  const [dontShow, setDontShow] = useState(user.show_tour === false);
   const [rect, setRect] = useState<Rect | null>(null);
   const [ready, setReady] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number; arrow: number; side: "top" | "bottom" | "none" }>({ top: 0, left: 0, arrow: 0, side: "none" });
@@ -144,8 +142,6 @@ export default function Tour({ user, isAdmin, isSuper, isGso, onClose }: {
   const step = steps[i];
   const last = i === steps.length - 1;
   const who: Who = { isAdmin, isGso, name: user.name || "" };
-
-  const close = useCallback(() => onClose(dontShow), [onClose, dontShow]);
 
   // Open the step's page, then wait (briefly) for its target to render.
   useEffect(() => {
@@ -214,7 +210,7 @@ export default function Tour({ user, isAdmin, isSuper, isGso, onClose }: {
       else if (e.key === "ArrowLeft" && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); setI(n => Math.max(0, n - 1)); }
       else if (e.key === "Tab" && bubble.current) {
         // Keep Tab inside the bubble while the tour is open.
-        const f = bubble.current.querySelectorAll<HTMLElement>("button, input");
+        const f = bubble.current.querySelectorAll<HTMLElement>("button");
         const first = f[0], end = f[f.length - 1];
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); end.focus(); }
         else if (!e.shiftKey && document.activeElement === end) { e.preventDefault(); first.focus(); }
@@ -240,7 +236,6 @@ export default function Tour({ user, isAdmin, isSuper, isGso, onClose }: {
         <div id="tour-body" className="tour-body">{step.body(who)}</div>
         <div className="tour-dots" aria-hidden="true">{steps.map((_, k) => <i key={k} className={k === i ? "on" : k < i ? "done" : ""} />)}</div>
         <div className="tour-foot">
-          <label className="check-field tour-dont"><input type="checkbox" checked={dontShow} onChange={e => setDontShow(e.target.checked)} />Don't show this again</label>
           <span className="tour-nav">
             {i > 0 && <button className="ghost" onClick={() => setI(i - 1)}>Back</button>}
             {!last && i === 0 && <button className="ghost" onClick={close}>Skip tour</button>}
@@ -252,10 +247,8 @@ export default function Tour({ user, isAdmin, isSuper, isGso, onClose }: {
   );
 }
 
-/** Header Help menu: reopen the tour, and turn the tour at login on or off. */
-export function HelpMenu({ showAtLogin, onTour, onToggleLogin }: {
-  showAtLogin: boolean; onTour: () => void; onToggleLogin: (v: boolean) => void;
-}) {
+/** Header Help menu for reopening the tour. */
+export function HelpMenu({ onTour }: { onTour: () => void }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -275,10 +268,6 @@ export function HelpMenu({ showAtLogin, onTour, onToggleLogin }: {
       {open && (
         <div className="help-menu" role="menu" aria-label="Help">
           <button role="menuitem" className="ghost" onClick={() => { setOpen(false); onTour(); }}><Icon name="compass" />Take the guided tour</button>
-          <button role="menuitemcheckbox" aria-checked={showAtLogin} className="ghost" onClick={() => onToggleLogin(!showAtLogin)}>
-            <span className={`menu-check${showAtLogin ? " on" : ""}`} aria-hidden="true">{showAtLogin && <Icon name="check" size={12} />}</span>
-            Show the tour when I log in
-          </button>
         </div>
       )}
     </div>

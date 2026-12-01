@@ -1,6 +1,8 @@
 from functools import lru_cache
 from zoneinfo import ZoneInfo
-from datetime import datetime
+from datetime import datetime, time
+
+from pydantic import Field
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -20,6 +22,10 @@ class Settings(BaseSettings):
     # Base URL used when seeding the first 8 plants. Point it at the mock server for offline demos.
     seed_base_url: str = "https://ws3.gedine.work"
     timezone: str = "Asia/Kuala_Lumpur"
+    # Site-wide MMF irradiance check, in local time. The window can cross midnight.
+    mmf_night_start: time = time(20)
+    mmf_night_end: time = time(5)
+    mmf_night_irradiance_max: float = Field(10.0, ge=0, allow_inf_nan=False)
     scheduler_tick_seconds: int = 30
     # A due run older than this is skipped instead of executed late (e.g. after downtime).
     scheduler_catchup_minutes: int = 10

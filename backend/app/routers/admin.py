@@ -10,10 +10,12 @@ from typing import Literal
 import httpx
 
 from croniter import croniter
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import Text
 from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import GSO, PLANT_USER, SUPER_ADMIN, hash_password, require_admin, require_super_admin
@@ -22,10 +24,11 @@ from ..db import SessionLocal, get_session
 from ..models import (
     CATEGORIES, AlertLog, AppUser, AuditEvent, ComplianceDeadline, ComplianceFlag, Organisation, Plant, PlantEndpoint, PollAttempt,
     PollRun, PollSchedule, PollSwitch, RecipientList,
-    ScheduleRun, UserPlantAccess,
+    PlantLogo, ScheduleRun, UserPlantAccess,
 )
 from .. import simulated, soap
 from ..plant_keys import encrypt, hint as key_hint
+from ..plant_logos import MAX_UPLOAD_BYTES, logo_source, normalize_logo
 from ..poller import poll_endpoint
 from ..scheduler import effective_schedules, in_dates, in_force, matches, next_runs, precedence
 from .auth import user_out
@@ -151,7 +154,8 @@ async def create_user(body: NewUserIn, admin: AppUser = Depends(require_super_ad
 async def set_user(user_id: int, body: UserIn, admin: AppUser = Depends(require_super_admin),
                    s: AsyncSession = Depends(get_session)):
     """Approve (status active), change role/plants, or disable an account."""
-    u = await s.get(AppUser, user_id)
+    u = (await s.execute(select(AppUser).where(AppUser.id == user_id)
+                         .with_for_update(of=AppUser))).scalar_one_or_none()
     if u is None:
         raise HTTPException(404, "User not found")
     if u.id == admin.id and (body.status != "active" or body.role != SUPER_ADMIN):
@@ -166,10 +170,11 @@ async def set_user(user_id: int, body: UserIn, admin: AppUser = Depends(require_
     u.role, u.status = body.role, body.status
     await s.execute(delete(UserPlantAccess).where(UserPlantAccess.user_id == u.id))
     s.add_all(UserPlantAccess(user_id=u.id, plant_id=p.id) for p in plants)
+    saved_plants = sorted(p.mnemonic for p in plants)
     await audit(s, admin, "user.update", "app_user", u.id, before,
-                {"role": u.role, "status": u.status, "plants": sorted(p.mnemonic for p in plants)})
+                {"role": u.role, "status": u.status, "plants": saved_plants})
     await s.commit()
-    return {"ok": True}
+    return {"ok": True, "user": user_out(u, saved_plants)}
 
 
 @router.post("/users/{user_id}/reset-password")
@@ -291,6 +296,35 @@ async def update_plant(mnem: str, body: PlantIn, admin: AppUser = Depends(requir
     await audit(s, admin, "plant.update", "plant", p.mnemonic, _jsonable(before), body.audit_view())
     await s.commit()
     return plant_out(p, admin=True)
+
+
+@router.put("/plants/{mnem}/logo")
+async def set_plant_logo(mnem: str, request: Request, admin: AppUser = Depends(require_admin),
+                         s: AsyncSession = Depends(get_session)):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "Logo must be 512 KB or smaller")
+        data.extend(chunk)
+    plant = await _plant(s, mnem)
+    try:
+        png = await run_in_threadpool(normalize_logo, bytes(data))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    await s.execute(insert(PlantLogo).values(plant_id=plant.id, png=png)
+                    .on_conflict_do_update(index_elements=[PlantLogo.plant_id], set_={"png": png}))
+    await audit(s, admin, "plant.logo.set", "plant", plant.mnemonic)
+    await s.commit()
+    return {"logo": logo_source(png)}
+
+
+@router.delete("/plants/{mnem}/logo")
+async def remove_plant_logo(mnem: str, admin: AppUser = Depends(require_admin), s: AsyncSession = Depends(get_session)):
+    plant = await _plant(s, mnem)
+    await s.execute(delete(PlantLogo).where(PlantLogo.plant_id == plant.id))
+    await audit(s, admin, "plant.logo.remove", "plant", plant.mnemonic)
+    await s.commit()
+    return {"logo": None}
 
 
 @router.delete("/plants/{mnem}")

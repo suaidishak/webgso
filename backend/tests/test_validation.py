@@ -118,7 +118,7 @@ def mmf_body(mnem="bdws", t="2026-11-27T17:30:00", stations=2, nan=False):
 def test_mmf_tolerant():
     r = v.validate_mmf(mmf_body(), "bdws", datetime(2026, 11, 27, 17, 32), expected_stations=2)
     assert r.is_valid and r.station_count == 2
-    assert set(rules(r)) == {"PLANT_NAME_CASE", "VALUE_AS_STRING", "UNIT_FORMAT", "EXTRA_PARAMETER", "OUT_OF_RANGE"}
+    assert set(rules(r)) == {"PLANT_NAME_CASE", "VALUE_AS_STRING", "UNIT_FORMAT", "UNIT", "OUT_OF_RANGE"}
     temps = [x for x in r.values if x.parameter == "AmbientTemp"]
     assert temps[0].unit == "°C" and temps[0].value == 10.0
 
@@ -192,7 +192,7 @@ def test_mmf_flags_point_at_values():
     paths = {f.rule: f.paths for f in r.flags}
     humidity = next(i for i, x in enumerate(body["MMFResponse"]["MMFData"]) if x["Parameter"] == "Humidity")
     assert paths["VALUE_MISSING"] == [f"/MMFResponse/MMFData/{humidity}/MMF1", f"/MMFResponse/MMFData/{humidity}/MMF2"]
-    assert paths["EXTRA_PARAMETER"] == ["/MMFResponse/MMFData/12/Parameter"]
+    assert paths["UNIT"] == ["/MMFResponse/MMFData/12/Unit"]
     assert v.ptr("a/b", "c~d", 3) == "/a~1b/c~0d/3"
 
 

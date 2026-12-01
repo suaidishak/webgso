@@ -44,12 +44,13 @@ function copyText(text: string) {
 
 const fmtNum = (n: number) => (Math.abs(n) >= 1e6 || Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 }));
 
-export default function Sheet({ columns, rows, offset, storageKey, sort = null, onSort, filters = {}, onFilter, loading, display, footer, cellLink, frozen = 1, freezeLabel, cellClass }: {
+export default function Sheet({ columns, rows, offset, storageKey, sort = null, onSort, filters = {}, onFilter, loading, display, footer, cellLink, frozen = 1, freezeLabel, cellClass, cellHint }: {
   columns: SheetCol[]; rows: Record<string, any>[]; offset: number; storageKey: string;
   sort?: { key: string; desc: boolean } | null; onSort?: (key: string) => void;
   filters?: Record<string, string>; onFilter?: (key: string, value: string) => void;
   frozen?: number; freezeLabel?: string;
   cellClass?: (row: number, col: number) => string;
+  cellHint?: (row: number, col: number) => string | undefined;
   loading?: boolean; display?: (col: SheetCol, v: any) => string; footer?: ReactNode;
   cellLink?: (row: Record<string, any>, col: SheetCol) => { href: string; label: string } | null;
 }) {
@@ -233,13 +234,16 @@ export default function Sheet({ columns, rows, offset, storageKey, sort = null, 
                   onClick={() => setSel({ a: { r: ri, c: 0 }, b: { r: ri, c: nCols - 1 } })}>{offset + ri + 1}</th>
                 {columns.map((c, ci) => {
                   const v = r[c.key];
+                  const value = show(c, v);
+                  const hint = cellHint?.(ri, ci);
+                  const description = hint ? `${value} · ${hint}` : undefined;
                   const isActive = active && active.r === ri && active.c === ci;
                   const cls = [NUMERIC.has(c.type) ? "num" : "", inSel(ri, ci) ? "sel" : "", isActive ? "act" : "",
                     frz(ci), cellClass ? cellClass(ri, ci) : "", c.type === "bool" ? (v ? "yes" : v === false ? "no" : "") : "",
                     v === null || v === undefined || v === "" ? "empty" : ""].join(" ");
                   return (
                     <td key={c.key} data-rc={`${ri}:${ci}`} className={cls} style={fst(ci)}
-                      title={show(c, v)}
+                      title={description ?? value} aria-label={description}
                       onMouseDown={e => {
                         if (e.button !== 0) return;
                         box.current?.focus({ preventScroll: true });
@@ -247,7 +251,7 @@ export default function Sheet({ columns, rows, offset, storageKey, sort = null, 
                         setSel(s => (e.shiftKey && s ? { a: s.a, b: { r: ri, c: ci } } : { a: { r: ri, c: ci }, b: { r: ri, c: ci } }));
                       }}
                       onMouseEnter={() => { if (dragging.current) setSel(s => (s ? { a: s.a, b: { r: ri, c: ci } } : s)); }}>
-                      {show(c, v)}
+                      {value}
                     </td>
                   );
                 })}

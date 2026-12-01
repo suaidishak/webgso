@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { api, CAT_LABEL, fmt } from "../api";
+import { api, CAT_LABEL, fmt, MMF_REPORT_INTERVALS, mmfIntervalLabel } from "../api";
 import Icon, { Skeleton, Spinner } from "../Icon";
 import { Pager, useQueryState } from "../components";
 import { ApiPicker } from "./Admin";
@@ -42,7 +42,7 @@ function Tabs({ on }: { on: "lists" | "log" }) {
   );
 }
 
-const BLANK = { name: "", emails: [] as string[], categories: null as string[] | null, forecast_interval: 15, mmf_interval: 15,
+const BLANK = { name: "", emails: [] as string[], categories: null as string[] | null, forecast_interval: 15, mmf_interval: MMF_REPORT_INTERVALS[0],
   mmf_source: "station", enabled: true, include_simulated: false, notes: "" };
 
 function ListEditor({ start, onClose, onSaved }: { start: Partial<RecipientList>; onClose: () => void; onSaved: () => void }) {
@@ -84,7 +84,9 @@ function ListEditor({ start, onClose, onSaved }: { start: Partial<RecipientList>
           {wantsMmf && <div className="row2">
             <label className="field"><span>MMF interval</span>
               <select value={f.mmf_interval} onChange={e => set("mmf_interval", e.target.value)}>
-                <option value={5}>5 minutes</option><option value={15}>15 minutes</option><option value={60}>1 hour</option></select></label>
+                {MMF_REPORT_INTERVALS.map(n => <option key={n} value={n}>{mmfIntervalLabel(n)}</option>)}
+                {Number(f.mmf_interval) === 15 && <option value={15}>15 minutes (saved setting)</option>}
+              </select></label>
             <label className="field"><span>MMF rows</span>
               <select value={f.mmf_source} onChange={e => set("mmf_source", e.target.value)}>
                 <option value="station">Individual MMF</option><option value="average">Average of stations</option></select></label>

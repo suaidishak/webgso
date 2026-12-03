@@ -1,6 +1,7 @@
 export type User = {
   id: number; email: string; name: string; role: string | null; status: string;
   organisation: string | null; organisation_type: string | null; plants: string[] | null;
+  phone?: string | null; company_address?: string | null;
   created_at?: string; approved_at?: string | null; last_login_at?: string | null; show_tour?: boolean;
 };
 
@@ -16,7 +17,9 @@ export const setToken = (t: string | null) => {
   try { t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY); } catch { /* ignore */ }
 };
 
-export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+export class ApiError extends Error {
+  constructor(public status: number, msg: string, public fields: Record<string, string> = {}) { super(msg); }
+}
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; cache?: RequestCache; file?: File } = {}): Promise<T> {
   const headers: Record<string, string> = { "content-type": opts.file ? "application/octet-stream" : "application/json" };
@@ -34,7 +37,17 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
   if (!res.ok) {
     const d = data?.detail;
-    throw new ApiError(res.status, typeof d === "string" ? d : Array.isArray(d) ? d.map((x: any) => x.msg).join("; ") : res.statusText);
+    const fields: Record<string, string> = {};
+    const issues = Array.isArray(d) ? d.map((issue: { loc?: (string | number)[]; msg?: string; type?: string }) => {
+      const path = issue.loc?.[0] === "body" ? issue.loc.slice(1) : [];
+      const field = path.join(".");
+      const message = issue.type === "missing" || issue.type === "string_too_short" && typeof issue.msg === "string"
+        && issue.msg.includes("at least 1 character") ? "This field is required."
+        : issue.msg?.replace(/^Value error, /, "") ?? "Invalid value.";
+      if (field) fields[field] ??= message;
+      return field ? field.replace(/_/g, " ") + " · " + message : message;
+    }) : null;
+    throw new ApiError(res.status, typeof d === "string" ? d : issues?.join(", ") || res.statusText, fields);
   }
   return data as T;
 }

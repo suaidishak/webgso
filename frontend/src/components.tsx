@@ -52,8 +52,9 @@ export function plantsLabel(sel: string[], allLabel = "Whole fleet", total?: num
 
 /** Searchable multi-select of plants. An empty selection means every plant ("Whole fleet").
     single: pick one plant (or the whole fleet) and close. */
-export function PlantPicker({ value, onChange, allLabel = "Whole fleet", single = false, disabled = false, label = "Plants", allowAll = true }: {
+export function PlantPicker({ value, onChange, allLabel = "Whole fleet", single = false, disabled = false, label = "Plants", allowAll = true, triggerProps }: {
   value: string[]; onChange: (v: string[]) => void; allLabel?: string; single?: boolean; disabled?: boolean; label?: string; allowAll?: boolean;
+  triggerProps?: Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, "id" | "aria-invalid" | "aria-describedby">;
 }) {
   const plants = usePlantIndex();
   const [open, setOpen] = useState(false);
@@ -102,7 +103,7 @@ export function PlantPicker({ value, onChange, allLabel = "Whole fleet", single 
 
   return (
     <div className="picker" ref={box}>
-      <button ref={btn} type="button" className="ghost picker-btn" disabled={disabled} aria-haspopup="dialog" aria-expanded={open}
+      <button {...triggerProps} ref={btn} type="button" className="ghost picker-btn" disabled={disabled} aria-haspopup="dialog" aria-expanded={open}
         aria-label={`${label}: ${plantsLabel(value, allLabel)}`} onClick={() => setOpen(!open)}>
         <span className="picker-val">{plantsLabel(value, allLabel, plants?.length)}</span>
         {value.length > 1 && <span className="badge">{value.length}</span>}
@@ -111,7 +112,7 @@ export function PlantPicker({ value, onChange, allLabel = "Whole fleet", single 
       {open && (
         <div className="picker-pop card" style={pos ? { top: pos.top, left: pos.left } : undefined} role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
           <div className="picker-head">
-            <input type="search" className="search" autoFocus placeholder="Search mnemonic, name or region" aria-label="Search plants"
+            <input type="search" className="search" autoFocus placeholder="Search mnemonic, name or region" aria-label="Search plants" onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
               value={q} onChange={e => setQ(e.target.value)} />
             {regions.length > 1 && (
               <select aria-label="Region" value={region} onChange={e => setRegion(e.target.value)}>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, canOperate, setToken, getToken, ROLE_LABEL, SESSION_ENDED, User } from "./api";
-import { Login, Register } from "./pages/Auth";
+import { Login, Register, ResetPassword } from "./pages/Auth";
+import MqttReadings from "./pages/Mqtt";
 import Fleet from "./pages/Fleet";
 import PlantPage from "./pages/Plant";
 import Alerts from "./pages/Alerts";
@@ -89,6 +90,16 @@ export default function App() {
   }, [closeTour, loadMe]);
 
   if (!loaded) return null;
+  const [path, query = ""] = route.split("?");
+  if (path === "/forgot-password" || path === "/reset-password") {
+    return <ResetPassword key={path} onReset={() => {
+      closeTour();
+      setToken(null);
+      setUser(null);
+      setNotice("Password reset. Sign in with your new password.");
+      location.replace("#/login");
+    }} />;
+  }
   if (!user) {
     return route.startsWith("/register") ? <Register />
       : <Login notice={notice} onLogin={showTourOnLogin => { setNotice(""); loadMe(showTourOnLogin); }} />;
@@ -99,7 +110,6 @@ export default function App() {
   const isGso = isAdmin;
   const organisation = user.organisation?.trim();
   const companyName = !organisation || organisation.toLowerCase() === "sae" ? "SAE Malaysia" : organisation;
-  const [path, query = ""] = route.split("?");
   const [, page, arg, sub, sub2, sub3] = path.split("/");
 
   const assignedPlants = user.plants?.map(plant => plant.toLowerCase()) ?? [];
@@ -114,6 +124,7 @@ export default function App() {
   else if (page === "alerts") body = <Alerts key={query} canAck={isGso} query={query} />;
   else if (page === "compliance") body = <Compliance key={query} query={query} />;
   else if (page === "account") body = <Account user={user} />;
+  else if (page === "mqtt" && isAdmin) body = <MqttReadings />;
   else if (page === "reports") body = <Reports key={route} query={query} />;
   else if (page === "admin" && isAdmin && arg === "plants" && sub === "new") body = <PlantForm key="new" />;
   else if (page === "admin" && isAdmin && arg === "plants" && sub) body = <PlantForm key={sub} mnem={sub} />;
@@ -148,6 +159,7 @@ export default function App() {
           {link("#/alerts", "Alerts", "bell")}
           {link("#/compliance", "Compliance", "shield")}
           {link("#/reports", "Reports", "table")}
+          {isAdmin && link("#/mqtt", "MQTT", "table")}
           {isAdmin && <span className="nav-sep" aria-hidden="true" />}
           {isAdmin && link("#/admin/poll", "Retrieve now", "zap")}
           {isAdmin && link("#/admin/plants", "Plants", "sun")}

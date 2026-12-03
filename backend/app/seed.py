@@ -56,6 +56,10 @@ DEFAULT_DEADLINES = [
 
 # Beta-only schema upgrades for databases created before a column existed (Alembic later).
 UPGRADES = [
+    "ALTER TABLE app_user ADD COLUMN IF NOT EXISTS password_is_temporary BOOLEAN NOT NULL DEFAULT false",
+    "ALTER TABLE app_user ADD COLUMN IF NOT EXISTS password_version INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE app_user ADD COLUMN IF NOT EXISTS phone VARCHAR(32)",
+    "ALTER TABLE app_user ADD COLUMN IF NOT EXISTS company_address VARCHAR(500)",
     "ALTER TABLE plant ADD COLUMN IF NOT EXISTS auth_method VARCHAR(10) NOT NULL DEFAULT 'none'",
     "ALTER TABLE plant ADD COLUMN IF NOT EXISTS auth_param_name VARCHAR(100)",
     "ALTER TABLE plant ADD COLUMN IF NOT EXISTS api_key_enc TEXT",

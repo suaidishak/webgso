@@ -2,6 +2,7 @@
 and user management (super admin only)."""
 import asyncio
 import logging
+import re
 import secrets
 import time as _time
 from datetime import date, time
@@ -12,13 +13,13 @@ import httpx
 from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from sqlalchemy import Text
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import GSO, PLANT_USER, SUPER_ADMIN, hash_password, require_admin, require_super_admin
+from ..auth import GSO, PLANT_USER, SUPER_ADMIN, hash_password, replace_password, require_admin, require_super_admin
 from ..config import get_settings, now_local
 from ..db import SessionLocal, get_session
 from ..models import (
@@ -64,6 +65,10 @@ ROLE_ORG = {SUPER_ADMIN: ("SAE Malaysia", "SAE"), GSO: ("GSO", "GSO")}
 ROLE_PATTERN = "^(super_admin|gso|plant_user)$"
 
 
+def _managed_user_out(user: AppUser, plants: list[str]) -> dict:
+    return {**user_out(user, plants), "phone": user.phone, "company_address": user.company_address}
+
+
 @router.get("/users")
 async def users(admin: AppUser = Depends(require_super_admin), s: AsyncSession = Depends(get_session)):
     rows = (await s.execute(select(AppUser).order_by(AppUser.status != "pending", AppUser.created_at.desc()))
@@ -73,7 +78,7 @@ async def users(admin: AppUser = Depends(require_super_admin), s: AsyncSession =
     by_user: dict[int, list[str]] = {}
     for uid, m in access:
         by_user.setdefault(uid, []).append(m)
-    return [user_out(u, sorted(by_user.get(u.id, []))) for u in rows]
+    return [_managed_user_out(u, sorted(by_user.get(u.id, []))) for u in rows]
 
 
 async def _plants_for(s: AsyncSession, role: str, mnemonics: list[str], status: str) -> list[Plant]:
@@ -126,7 +131,33 @@ class NewUserIn(BaseModel):
     email: EmailStr
     role: str = Field(pattern=ROLE_PATTERN)
     plants: list[str] = []
-    organisation: str | None = Field(None, max_length=200)
+    organisation: str = Field(max_length=200)
+    phone: str = Field(max_length=32)
+    company_address: str = Field(max_length=500)
+
+    @field_validator("organisation")
+    @classmethod
+    def clean_organisation(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Enter the company name")
+        return value
+
+    @field_validator("company_address")
+    @classmethod
+    def clean_company_address(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Enter the company address")
+        return value
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        value = value.strip()
+        if not re.fullmatch(r"\+?[0-9 ()-]+", value) or not 7 <= sum(d.isdigit() for d in value) <= 15:
+            raise ValueError("Enter a phone number with 7 to 15 digits")
+        return value
 
 
 @router.post("/users", status_code=201)
@@ -138,8 +169,9 @@ async def create_user(body: NewUserIn, admin: AppUser = Depends(require_super_ad
         raise HTTPException(409, "An account with this email already exists")
     plants = await _plants_for(s, body.role, body.plants, "active")
     pw = _temp_password()
-    u = AppUser(email=email, name=body.name.strip(), organisation_id=await _org_id(s, body.role, body.organisation),
-                password_hash=hash_password(pw), status="active", role=body.role, created_at=now_local(),
+    u = AppUser(email=email, name=body.name.strip(), phone=body.phone, company_address=body.company_address,
+                organisation_id=await _org_id(s, body.role, body.organisation),
+                password_hash=hash_password(pw), password_is_temporary=True, status="active", role=body.role, created_at=now_local(),
                 approved_at=now_local(), approved_by=admin.id)
     s.add(u)
     await s.flush()
@@ -153,7 +185,7 @@ async def create_user(body: NewUserIn, admin: AppUser = Depends(require_super_ad
 @router.put("/users/{user_id}")
 async def set_user(user_id: int, body: UserIn, admin: AppUser = Depends(require_super_admin),
                    s: AsyncSession = Depends(get_session)):
-    """Approve (status active), change role/plants, or disable an account."""
+    """Approve and issue a temporary password, change access, or disable an account."""
     u = (await s.execute(select(AppUser).where(AppUser.id == user_id)
                          .with_for_update(of=AppUser))).scalar_one_or_none()
     if u is None:
@@ -165,8 +197,11 @@ async def set_user(user_id: int, body: UserIn, admin: AppUser = Depends(require_
     before_plants = (await s.execute(select(Plant.mnemonic).join(UserPlantAccess, UserPlantAccess.plant_id == Plant.id)
                                      .where(UserPlantAccess.user_id == u.id))).scalars().all()
     before = {"role": u.role, "status": u.status, "plants": sorted(before_plants)}
+    temporary_password = None
     if u.status == "pending" and body.status == "active":
-        u.approved_at, u.approved_by = now_local(), admin.id
+        u.approved_at, u.approved_by = now_local(precise=True), admin.id
+        temporary_password = _temp_password()
+        replace_password(u, temporary_password, temporary=True)
     u.role, u.status = body.role, body.status
     await s.execute(delete(UserPlantAccess).where(UserPlantAccess.user_id == u.id))
     s.add_all(UserPlantAccess(user_id=u.id, plant_id=p.id) for p in plants)
@@ -174,18 +209,21 @@ async def set_user(user_id: int, body: UserIn, admin: AppUser = Depends(require_
     await audit(s, admin, "user.update", "app_user", u.id, before,
                 {"role": u.role, "status": u.status, "plants": saved_plants})
     await s.commit()
-    return {"ok": True, "user": user_out(u, saved_plants)}
+    result = {"ok": True, "user": _managed_user_out(u, saved_plants)}
+    if temporary_password is not None:
+        result["temporary_password"] = temporary_password
+    return result
 
 
 @router.post("/users/{user_id}/reset-password")
 async def reset_password(user_id: int, admin: AppUser = Depends(require_super_admin),
                          s: AsyncSession = Depends(get_session)):
     """Give the user a new temporary password, shown once to the super admin."""
-    u = await s.get(AppUser, user_id)
+    u = await s.scalar(select(AppUser).where(AppUser.id == user_id).with_for_update(of=AppUser))
     if u is None:
         raise HTTPException(404, "User not found")
     pw = _temp_password()
-    u.password_hash = hash_password(pw)
+    replace_password(u, pw, temporary=True)
     await audit(s, admin, "user.reset_password", "app_user", u.id)
     await s.commit()
     return {"temporary_password": pw}

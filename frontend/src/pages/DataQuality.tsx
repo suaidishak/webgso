@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import Icon, { Skeleton } from "../Icon";
+import { useFieldFeedback } from "../fieldFeedback";
 import "./data-quality.css";
 
 type ApiType = "ddq" | "mmf";
@@ -28,6 +29,7 @@ function RuleDialog({ rule, close, saved }: { rule: Rule; close: () => void; sav
   const [useMax, setUseMax] = useState(rule.maximum !== null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const feedback = useFieldFeedback();
   const patch = (fields: Partial<Rule>) => setForm(current => ({ ...current, ...fields }));
 
   useEffect(() => {
@@ -39,13 +41,20 @@ function RuleDialog({ rule, close, saved }: { rule: Rule; close: () => void; sav
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
+    const errors: Record<string, string> = {};
+    if (!form.name.trim()) errors.name = "Enter the rule name.";
+    if (!form.parameter.trim()) errors.parameter = "Enter a field name or * for all fields.";
+    if (useMin && !minimum.trim()) errors.minimum = "Enter a minimum value.";
+    if (useMax && !maximum.trim()) errors.maximum = "Enter a maximum value.";
+    if (feedback.show(errors)) return;
     setBusy(true);
     const body = { ...form, minimum: useMin ? Number(minimum) : null, maximum: useMax ? Number(maximum) : null };
     try {
       const result = await api<Rule>(rule.id ? path + "/" + rule.id : path, { method: rule.id ? "PUT" : "POST", body });
       saved(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The rule could not be saved.");
+      if (!feedback.fromServer(err, ["name", "parameter", "minimum", "maximum"]))
+        setError(err instanceof Error ? err.message : "The rule could not be saved.");
       setBusy(false);
     }
   }
@@ -55,7 +64,7 @@ function RuleDialog({ rule, close, saved }: { rule: Rule; close: () => void; sav
       event.preventDefault();
       if (!busy) close();
     }}>
-      <form onSubmit={submit}>
+      <form onSubmit={submit} noValidate>
         <div className="dq-dialog-head">
           <div className="dq-dialog-title">
             <span className="dq-emblem"><Icon name={rule.id ? "shield" : "plus"} /></span>
@@ -67,15 +76,17 @@ function RuleDialog({ rule, close, saved }: { rule: Rule; close: () => void; sav
         </div>
         <div className="dq-fields">
           <label className="field"><span>Rule name</span>
-            <input required maxLength={120} placeholder="e.g. Ambient temperature limits" autoFocus value={form.name} onChange={e => patch({ name: e.target.value })} />
+            <input {...feedback.field("name")} required maxLength={120} placeholder="e.g. Ambient temperature limits" autoFocus value={form.name} onChange={e => { patch({ name: e.target.value }); feedback.clear("name"); }} />
+            {feedback.message("name")}
           </label>
           <label className="field"><span>API type</span>
-            <select value={form.api_type} onChange={e => patch({ api_type: e.target.value as ApiType, parameter: "*" })}>
+            <select value={form.api_type} onChange={e => { patch({ api_type: e.target.value as ApiType, parameter: "*" }); feedback.clear("parameter"); }}>
               <option value="ddq">DDQ</option><option value="mmf">MMF</option>
             </select>
           </label>
           <label className="field dq-full"><span>Field / parameter</span>
-            <input required maxLength={100} value={form.parameter} onChange={e => patch({ parameter: e.target.value })} />
+            <input {...feedback.field("parameter")} required maxLength={100} value={form.parameter} onChange={e => { patch({ parameter: e.target.value }); feedback.clear("parameter"); }} />
+            {feedback.message("parameter")}
             <small className="muted">{form.api_type === "ddq" ? "Use ForecastValue or *." : "Use an MMF API name, such as AmbientTemp, or * for all parameters."}</small>
           </label>
           <label className="field dq-full"><span>Description (optional)</span>
@@ -84,12 +95,12 @@ function RuleDialog({ rule, close, saved }: { rule: Rule; close: () => void; sav
           <fieldset className="dq-checks dq-full">
             <legend>Checks to apply</legend>
             <div className="dq-check">
-              <label><input type="checkbox" checked={useMin} onChange={e => setUseMin(e.target.checked)} /> Minimum threshold</label>
-              <input type="number" step="any" aria-label="Minimum value" disabled={!useMin} required={useMin} value={minimum} onChange={e => setMinimum(e.target.value)} />
+              <label><input type="checkbox" checked={useMin} onChange={e => { setUseMin(e.target.checked); feedback.clear("minimum"); }} /> Minimum threshold</label>
+              <div className="dq-threshold-field"><input {...feedback.field("minimum")} type="number" step="any" aria-label="Minimum value" disabled={!useMin} required={useMin} value={minimum} onChange={e => { setMinimum(e.target.value); feedback.clear("minimum"); }} />{feedback.message("minimum")}</div>
             </div>
             <div className="dq-check">
-              <label><input type="checkbox" checked={useMax} onChange={e => setUseMax(e.target.checked)} /> Maximum threshold</label>
-              <input type="number" step="any" aria-label="Maximum value" disabled={!useMax} required={useMax} value={maximum} onChange={e => setMaximum(e.target.value)} />
+              <label><input type="checkbox" checked={useMax} onChange={e => { setUseMax(e.target.checked); feedback.clear("maximum"); }} /> Maximum threshold</label>
+              <div className="dq-threshold-field"><input {...feedback.field("maximum")} type="number" step="any" aria-label="Maximum value" disabled={!useMax} required={useMax} value={maximum} onChange={e => { setMaximum(e.target.value); feedback.clear("maximum"); }} />{feedback.message("maximum")}</div>
             </div>
             <div className="dq-check"><label><input type="checkbox" checked={form.check_missing} onChange={e => patch({ check_missing: e.target.checked })} /> Missing / null data</label></div>
           </fieldset>
@@ -113,6 +124,7 @@ function FixedRuleDialog({ rule, close, saved }: { rule: FixedRule; close: () =>
   const [description, setDescription] = useState(rule.description);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const feedback = useFieldFeedback();
 
   useEffect(() => {
     const dialog = ref.current;
@@ -122,15 +134,17 @@ function FixedRuleDialog({ rule, close, saved }: { rule: FixedRule; close: () =>
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
     setError("");
+    if (feedback.show(name.trim() ? {} : { name: "Enter the display name." })) return;
+    setBusy(true);
     try {
       const updated = await api<FixedRule>(path + "/fixed/" + encodeURIComponent(rule.code), {
         method: "PUT", body: { name, description },
       });
       saved(updated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The rule could not be saved.");
+      if (!feedback.fromServer(err, ["name", "parameter", "minimum", "maximum"]))
+        setError(err instanceof Error ? err.message : "The rule could not be saved.");
       setBusy(false);
     }
   }
@@ -140,7 +154,7 @@ function FixedRuleDialog({ rule, close, saved }: { rule: FixedRule; close: () =>
       event.preventDefault();
       if (!busy) close();
     }}>
-      <form onSubmit={submit}>
+      <form onSubmit={submit} noValidate>
         <div className="dq-dialog-head">
           <div className="dq-dialog-title">
             <span className="dq-emblem"><Icon name="shield" /></span>
@@ -150,7 +164,8 @@ function FixedRuleDialog({ rule, close, saved }: { rule: FixedRule; close: () =>
         </div>
         <div className="dq-fields">
           <label className="field dq-full"><span>Display name</span>
-            <input required maxLength={120} autoFocus value={name} onChange={e => setName(e.target.value)} />
+            <input {...feedback.field("name")} required maxLength={120} autoFocus value={name} onChange={e => { setName(e.target.value); feedback.clear("name"); }} />
+            {feedback.message("name")}
           </label>
           <label className="field dq-full"><span>Operator note (optional)</span>
             <textarea rows={2} maxLength={1000} value={description} onChange={e => setDescription(e.target.value)} />

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, ROLE_LABEL, User } from "../api";
+import { api, getToken, ROLE_LABEL, setToken, User } from "../api";
 import { Spinner } from "../Icon";
 
 const ROLE_HELP: Record<string, string> = {
@@ -18,7 +18,11 @@ export default function Account({ user }: { user: User }) {
     if (f.next !== f.again) { setMsg({ ok: false, text: "The new passwords don't match" }); return; }
     setBusy(true); setMsg(null);
     try {
-      await api("/auth/me/password", { method: "PUT", body: { current: f.current, new: f.next } });
+      const currentToken = getToken();
+      const result = await api<{ token: string }>("/auth/me/password", {
+        method: "PUT", body: { current: f.current, new: f.next },
+      });
+      if (getToken() === currentToken) setToken(result.token);
       setF({ current: "", next: "", again: "" }); setMsg({ ok: true, text: "Password changed" });
     } catch (x: any) { setMsg({ ok: false, text: x.message }); }
     setBusy(false);

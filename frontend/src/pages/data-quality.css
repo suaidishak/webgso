@@ -148,3 +148,6 @@ button.dq-close { padding-inline: 8px; }
   .dq-search, .dq-search input.search { width: 100%; }
   .dq-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+.dq-threshold-field { display: grid; gap: 4px; min-width: 0; }
+.dq-threshold-field input { width: 100%; }

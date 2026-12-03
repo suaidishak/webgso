@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, CAT_LABEL, CATS, fmt, User } from "../api";
+import { api, ApiError, CAT_LABEL, CATS, fmt, User } from "../api";
+import { emailFormat, useFieldFeedback } from "../fieldFeedback";
 import Icon, { Skeleton, Spinner } from "../Icon";
 import { describeCron } from "../cron";
 import { Pager, PlantPicker, plantsLabel, regionsOf, useDebounced, usePlantIndex } from "../components";
@@ -23,7 +24,7 @@ function TempPassword({ who, pw, onClose }: { who: string; pw: string; onClose: 
       <div>Temporary password for <b>{who}</b>: <code className="mono">{pw}</code>
         <button className="ghost small-btn" onClick={() => { navigator.clipboard?.writeText(pw).then(() => setCopied(true), () => {}); }}>{copied ? "Copied" : "Copy"}</button>
         <button className="ghost small-btn" onClick={onClose}>Done</button></div>
-      <div className="small muted">It is shown only once. Send it to them privately; they can change it under their name at the top right.</div>
+      <div className="small muted">This password is shown once. Share it privately. The user must choose Set or reset password on the sign-in page before signing in.</div>
     </div>
   );
 }
@@ -45,10 +46,11 @@ function UserRow({ u, me, saved, onSaved, onPassword }: {
   const save = async (status: string, label: string) => {
     setErr(""); setBusy(label);
     try {
-      const result = await api<{ user: User }>(`/admin/users/${u.id}`, {
+      const result = await api<{ user: User; temporary_password?: string }>(`/admin/users/${u.id}`, {
         method: "PUT", body: { role, plants: role === "plant_user" ? sel : [], status },
       });
       onSaved(result.user);
+      if (result.temporary_password) onPassword(result.user.email, result.temporary_password);
     }
     catch (e: any) { setErr(e.message); }
     setBusy("");
@@ -64,8 +66,10 @@ function UserRow({ u, me, saved, onSaved, onPassword }: {
     <button className={cls} disabled={!!busy} onClick={() => save(status, label)}>{busy === label ? <><Spinner />{label}</> : label}</button>;
   return (
     <tr>
-      <td><b>{u.name}</b>{self && <span className="muted small"> (you)</span>}<div className="small muted">{u.email}</div></td>
-      <td>{u.organisation}<div className="small muted">{u.last_login_at ? `Last login ${fmt(u.last_login_at)}` : "Never logged in"}</div></td>
+      <td><b>{u.name}</b>{self && <span className="muted small"> (you)</span>}<div className="small muted">{u.email}</div>{u.phone && <div className="small muted">{u.phone}</div>}</td>
+      <td>{u.organisation || "—"}
+        {u.company_address && <div className="small muted" style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{u.company_address}</div>}
+        <div className="small muted">{u.last_login_at ? `Last login ${fmt(u.last_login_at)}` : "Never logged in"}</div></td>
       <td><span className={`badge ${u.status === "active" ? "green" : u.status === "pending" ? "amber" : ""}`}>{u.status}</span></td>
       <td><select value={role} disabled={self || !!busy} aria-label={`Role for ${u.name}`} title={roleHelp(role)} onChange={e => setRole(e.target.value)}>
         {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -89,46 +93,93 @@ function UserRow({ u, me, saved, onSaved, onPassword }: {
   );
 }
 
+
 function NewUser({ onClose, onCreated }: { onClose: () => void; onCreated: (who: string, pw: string) => void }) {
-  const [f, setF] = useState({ name: "", email: "", organisation: "", role: "plant_user" });
+  const [f, setF] = useState({ name: "", email: "", phone: "", organisation: "", company_address: "", role: "plant_user" });
   const [plants, setPlants] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
-  const set = (k: string, v: string) => setF(x => ({ ...x, [k]: v }));
-  const save = async () => {
-    setErr(""); setSaving(true);
-    try {
-      const r = await api<{ temporary_password: string }>("/admin/users", { method: "POST", body: {
-        ...f, organisation: f.organisation.trim() || null, plants: f.role === "plant_user" ? plants : [] } });
-      onCreated(f.email.toLowerCase(), r.temporary_password);
-    } catch (e: any) { setErr(e.message); }
-    setSaving(false);
+  const feedback = useFieldFeedback();
+  const change = (name: keyof typeof f, value: string) => {
+    setF(current => ({ ...current, [name]: value }));
+    feedback.clear(name);
+    if (name === "role" && value !== "plant_user") feedback.clear("plants");
   };
-  const ready = f.name.trim().length >= 2 && /\S+@\S+\.\S+/.test(f.email) && (f.role !== "plant_user" || plants.length > 0);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    setErr("");
+    const { role } = f;
+    const name = f.name.trim(), email = f.email.trim(), phone = f.phone.trim();
+    const organisation = f.organisation.trim(), company_address = f.company_address.trim();
+    const phoneDigits = phone.replace(/\D/g, "").length;
+    const errors: Record<string, string> = {};
+    if (name.length < 2) errors.name = name ? "Use at least two characters." : "Enter the full name.";
+    if (!emailFormat.test(email)) errors.email = email ? "Enter a valid email address." : "Enter the user’s email.";
+    if (!/^\+?[0-9 ()-]+$/.test(phone) || phoneDigits < 7 || phoneDigits > 15)
+      errors.phone = phone ? "Use 7 to 15 digits. The country code is optional." : "Enter a phone number.";
+    if (organisation.length < 2) errors.organisation = organisation ? "Use at least two characters." : "Enter the company name.";
+    if (!company_address) errors.company_address = "Enter the company address.";
+    if (role === "plant_user" && !plants.length) errors.plants = "Select at least one plant.";
+    if (feedback.show(errors)) return;
+
+    setSaving(true);
+    try {
+      const result = await api<{ temporary_password: string }>("/admin/users", { method: "POST", body: {
+        name, email, phone, organisation, company_address, role, plants: role === "plant_user" ? plants : [],
+      } });
+      onCreated(email.toLowerCase(), result.temporary_password);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) feedback.show({ email: error.message });
+      else if (!feedback.fromServer(error, [...Object.keys(f), "plants"]))
+        setErr(error instanceof Error ? error.message : "Could not add the user.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="modal" onClick={() => !saving && onClose()}>
-      <div className="card wide-modal" role="dialog" aria-modal="true" aria-labelledby="nu-title" onClick={e => e.stopPropagation()}>
+      <form className="card wide-modal" role="dialog" aria-modal="true" aria-labelledby="nu-title"
+        onClick={event => event.stopPropagation()} onSubmit={save} noValidate>
         <h3 id="nu-title">Add user</h3>
         <p className="small muted" style={{ margin: 0 }}>The account is active straight away with a temporary password, shown once after you add it.</p>
         <div className="form-grid">
-          <label className="field"><span>Name</span><input value={f.name} autoFocus onChange={e => set("name", e.target.value)} /></label>
-          <label className="field"><span>Email</span><input type="email" value={f.email} placeholder="name@company.com" onChange={e => set("email", e.target.value)} /></label>
+          <label className="field"><span>Full name</span>
+            <input {...feedback.field("name")} autoComplete="name" required maxLength={200} value={f.name} autoFocus onChange={event => change("name", event.target.value)} />
+            {feedback.message("name")}</label>
+          <label className="field"><span>User email</span>
+            <input {...feedback.field("email")} type="email" autoComplete="email" required maxLength={320} value={f.email} placeholder="name@company.com" onChange={event => change("email", event.target.value)} />
+            {feedback.message("email")}</label>
+          <label className="field"><span>Phone number</span>
+            <input {...feedback.field("phone")} type="tel" autoComplete="tel" required maxLength={32} value={f.phone} placeholder="+60 12-345 6789" onChange={event => change("phone", event.target.value)} />
+            {feedback.message("phone")}</label>
+          <label className="field"><span>Company name</span>
+            <input {...feedback.field("organisation")} autoComplete="organization" required maxLength={200} value={f.organisation}
+              placeholder={f.role === "gso" ? "GSO" : f.role === "super_admin" ? "SAE Malaysia" : "ABC Solar Sdn Bhd"}
+              onChange={event => change("organisation", event.target.value)} />
+            {feedback.message("organisation")}</label>
+          <label className="field wide"><span>Company address</span>
+            <textarea {...feedback.field("company_address")} autoComplete="street-address" rows={2} required maxLength={500} value={f.company_address}
+              onChange={event => change("company_address", event.target.value)} />
+            {feedback.message("company_address")}</label>
           <label className="field"><span>Role</span>
-            <select value={f.role} onChange={e => set("role", e.target.value)}>
-              {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-            <span className="small muted" style={{ fontWeight: 400 }}>{roleHelp(f.role)}</span></label>
-          <label className="field"><span>Organisation {f.role === "plant_user" ? "(plant owner company, optional)" : "(optional)"}</span>
-            <input value={f.organisation} placeholder={f.role === "gso" ? "GSO" : f.role === "super_admin" ? "SAE Malaysia" : "For example: ABC Solar Sdn Bhd"}
-              onChange={e => set("organisation", e.target.value)} /></label>
+            <select {...feedback.field("role")} value={f.role} onChange={event => change("role", event.target.value)}>
+              {ROLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+            <span className="small muted" style={{ fontWeight: 400 }}>{roleHelp(f.role)}</span>
+            {feedback.message("role")}</label>
           {f.role === "plant_user" && <div className="field wide"><span>Plant acronyms this user can see (one or more)</span>
-            <PlantPicker value={plants} onChange={setPlants} allowAll={false} allLabel="Choose plant acronyms" label="Plant acronyms" /></div>}
+            <PlantPicker value={plants} onChange={value => { setPlants(value); feedback.clear("plants"); }}
+              allowAll={false} allLabel="Choose plant acronyms" label="Plant acronyms" triggerProps={feedback.field("plants")} />
+            {feedback.message("plants")}</div>}
         </div>
         {err && <div className="error small" role="alert">{err}</div>}
         <div className="actions">
-          <button disabled={saving || !ready} onClick={save}>{saving ? <><Spinner />Adding</> : "Add user"}</button>
-          <button className="ghost" disabled={saving} onClick={onClose}>Cancel</button>
+          <button type="submit" disabled={saving}>{saving ? <><Spinner />Adding</> : "Add user"}</button>
+          <button type="button" className="ghost" disabled={saving} onClick={onClose}>Cancel</button>
         </div>
-      </div>
+      </form>
     </div>
   );
 }
@@ -150,7 +201,7 @@ export function AdminUsers({ me }: { me: number }) {
   const pending = users.filter(u => u.status === "pending").length;
   const ql = q.trim().toLowerCase();
   const shown = users.filter(u => (!roleF || (roleF === "pending" ? u.status === "pending" : u.role === roleF)) &&
-    (!ql || [u.name, u.email, u.organisation || "", ...(u.plants || [])].some(x => x.toLowerCase().includes(ql))));
+    (!ql || [u.name, u.email, u.phone || "", u.organisation || "", u.company_address || "", ...(u.plants || [])].some(x => x.toLowerCase().includes(ql))));
   const count = (r: string) => users.filter(u => u.role === r).length;
   return (
     <>
@@ -160,7 +211,7 @@ export function AdminUsers({ me }: { me: number }) {
         only the plant acronyms picked for them (one or more), read-only: their APIs, submissions, alerts, compliance and reports. Click <b>Save</b> on the row to apply role or plant changes.</p>
       {pw && <TempPassword who={pw.who} pw={pw.pw} onClose={() => setPw(null)} />}
       <div className="user-tools">
-        <input type="search" placeholder="Search name, email, organisation or plant" aria-label="Search users" value={q} onChange={e => setQ(e.target.value)} />
+        <input type="search" placeholder="Search name, email, phone, company or plant" aria-label="Search users" value={q} onChange={e => setQ(e.target.value)} />
         <select value={roleF} aria-label="Filter by role" onChange={e => setRoleF(e.target.value)}>
           <option value="">All roles ({users.length})</option>
           {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label} ({count(o.value)})</option>)}
@@ -168,7 +219,7 @@ export function AdminUsers({ me }: { me: number }) {
         </select>
       </div>
       <div className="table-wrap"><table>
-        <thead><tr><th>User</th><th>Organisation</th><th>Status</th><th>Role</th><th>Plant acronyms</th><th></th></tr></thead>
+        <thead><tr><th>User</th><th>Company</th><th>Status</th><th>Role</th><th>Plant acronyms</th><th></th></tr></thead>
         <tbody>{[...shown].sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending"))
           .map(u => <UserRow key={`${u.id}-${u.status}-${u.role}-${(u.plants || []).join()}`} u={u} me={me} saved={savedUserId === u.id} onSaved={onSaved} onPassword={(who, p) => setPw({ who, pw: p })} />)}
           {!shown.length && <tr><td colSpan={6} className="muted">No users match.</td></tr>}</tbody>

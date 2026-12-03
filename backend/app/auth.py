@@ -27,10 +27,18 @@ def verify_password(pw: str, h: str) -> bool:
         return False
 
 
+def replace_password(user: AppUser, new_password: str, *, temporary: bool = False) -> None:
+    """Call with the account row locked so password changes revoke old sessions."""
+    user.password_hash = hash_password(new_password)
+    user.password_version += 1
+    user.password_is_temporary = temporary
+
+
 def make_token(user: AppUser) -> str:
     cfg = get_settings()
     exp = datetime.now(timezone.utc) + timedelta(minutes=cfg.jwt_ttl_minutes)
-    return jwt.encode({"sub": str(user.id), "role": user.role, "exp": exp}, cfg.jwt_secret, algorithm="HS256")
+    return jwt.encode({"sub": str(user.id), "role": user.role, "exp": exp, "pwd": user.password_version or 0},
+                      cfg.jwt_secret, algorithm="HS256")
 
 
 async def current_user(creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
@@ -44,6 +52,8 @@ async def current_user(creds: HTTPAuthorizationCredentials | None = Depends(_bea
     user = await s.get(AppUser, int(payload["sub"]))
     if user is None or user.status != "active":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account is not active")
+    if payload.get("pwd", 0) != user.password_version:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired or invalid")
     return user
 
 

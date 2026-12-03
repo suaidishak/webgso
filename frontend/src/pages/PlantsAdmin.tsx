@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, CATS, CAT_LABEL, fmt } from "../api";
 import Icon, { Skeleton, Spinner } from "../Icon";
 import { PlantLogoSettings } from "../PlantBrand";
+import { useFieldFeedback } from "../fieldFeedback";
 import { BulkBar, NO_REGION, PageCheck, Pager, invalidatePlantIndex, regionsOf, usePlantIndex, useQueryState } from "../components";
 
 type Endpoint = { category: string; url: string; enabled: boolean; note: string | null; polled?: boolean; off_reason?: string | null;
@@ -540,6 +541,7 @@ export function PlantForm({ mnem }: { mnem?: string }) {
   const [key, setKey] = useState("");
   const [removeKey, setRemoveKey] = useState(false);
   const [showKey, setShowKey] = useState(false);
+  const feedback = useFieldFeedback();
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
   const [wsdl, setWsdl] = useState("");
@@ -566,7 +568,7 @@ export function PlantForm({ mnem }: { mnem?: string }) {
   }, [mnem]);
 
   if (!f) return err ? <div className="error" role="alert">{err}</div> : <Skeleton rows={6} />;
-  const set = (k: string, v: any) => setF({ ...f, [k]: v });
+  const set = (k: string, v: any) => { setF({ ...f, [k]: v }); feedback.clear(k); };
   const setEp = (i: number, k: string, v: any) => set("endpoints", f.endpoints.map((e: Endpoint, j: number) => (j === i ? { ...e, [k]: v } : e)));
   const fillFromBase = () => {
     const b = base.trim().replace(/\/+$/, "");
@@ -597,7 +599,13 @@ export function PlantForm({ mnem }: { mnem?: string }) {
   };
 
   const save = async () => {
-    setErr(""); setSaving(true);
+    setErr("");
+    const errors: Record<string, string> = {};
+    if (!editing && f.mnemonic.trim().length < 2)
+      errors.mnemonic = f.mnemonic.trim() ? "Use at least two characters." : "Enter the plant mnemonic.";
+    if (!f.name.trim()) errors.name = "Enter the plant name.";
+    if (feedback.show(errors)) return;
+    setSaving(true);
     const body: any = {
       mnemonic: f.mnemonic.trim(), name: f.name.trim(), status: f.status, notes: f.notes || null, region: f.region.trim() || null,
       capacity_mw: f.capacity_mw === "" ? null : Number(f.capacity_mw),
@@ -616,7 +624,9 @@ export function PlantForm({ mnem }: { mnem?: string }) {
       invalidatePlantIndex();
       location.hash = editing ? "#/admin/plants" : `#/admin/plants/${saved.mnemonic}`;
       if (!editing) return;
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) {
+      if (!feedback.fromServer(e, ["mnemonic", "name", "capacity_mw", "mmf_station_count"])) setErr(e.message);
+    }
     setSaving(false);
   };
 
@@ -637,13 +647,13 @@ export function PlantForm({ mnem }: { mnem?: string }) {
           <h3>Plant</h3>
           <div className="row2">
             <label className="field">Mnemonic
-              <input value={editing ? f.mnemonic.toUpperCase() : f.mnemonic} disabled={editing} maxLength={8} placeholder="e.g. KMLS"
-                onChange={e => set("mnemonic", e.target.value.replace(/[^A-Za-z0-9]/g, ""))} /></label>
-            <label className="field">Name<input value={f.name} onChange={e => set("name", e.target.value)} placeholder="Plant name" /></label>
+              <input {...feedback.field("mnemonic")} value={editing ? f.mnemonic.toUpperCase() : f.mnemonic} disabled={editing} required={!editing} maxLength={8} placeholder="e.g. KMLS"
+                onChange={e => set("mnemonic", e.target.value.replace(/[^A-Za-z0-9]/g, ""))} />{feedback.message("mnemonic")}</label>
+            <label className="field">Name<input {...feedback.field("name")} required maxLength={200} value={f.name} onChange={e => set("name", e.target.value)} placeholder="Plant name" />{feedback.message("name")}</label>
           </div>
           <div className="row3">
-            <label className="field">Capacity (MW)<input type="number" min={0} step="0.1" value={f.capacity_mw} onChange={e => set("capacity_mw", e.target.value)} /></label>
-            <label className="field">MMF stations<input type="number" min={0} value={f.mmf_station_count} onChange={e => set("mmf_station_count", e.target.value)} /></label>
+            <label className="field">Capacity (MW)<input {...feedback.field("capacity_mw")} type="number" min={0} step="0.1" value={f.capacity_mw} onChange={e => set("capacity_mw", e.target.value)} />{feedback.message("capacity_mw")}</label>
+            <label className="field">MMF stations<input {...feedback.field("mmf_station_count")} type="number" min={0} value={f.mmf_station_count} onChange={e => set("mmf_station_count", e.target.value)} />{feedback.message("mmf_station_count")}</label>
             <label className="field">Status
               <select value={f.status} onChange={e => set("status", e.target.value)}>
                 <option value="onboarding">Onboarding (not retrieved)</option><option value="live">Live (retrieved)</option><option value="suspended">Suspended (not retrieved)</option>

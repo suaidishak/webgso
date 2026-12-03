@@ -8,7 +8,8 @@ from sqlalchemy import text
 
 from .config import get_settings, now_local
 from .db import engine
-from .routers import admin, auth, data, emails, quality, reports
+from .mqtt import BidorSubscriber
+from .routers import admin, auth, data, emails, mqtt, quality, reports
 from .seed import init_db
 from .simulated import autoload
 
@@ -26,15 +27,20 @@ async def lifespan(app: FastAPI):
                              "summary = summary || '{\"error\": \"Interrupted by an API restart\"}'::jsonb "
                              "WHERE status = 'running'"), {"tz": get_settings().timezone})
     sim = asyncio.create_task(autoload())  # adds the simulator's plants when mockplants is running
-    yield
-    sim.cancel()
+    app.state.bidor_mqtt = BidorSubscriber(get_settings())
+    try:
+        app.state.bidor_mqtt.start()
+        yield
+    finally:
+        sim.cancel()
+        await asyncio.to_thread(app.state.bidor_mqtt.stop)
 
 
 app = FastAPI(title="GSO Solar Data Platform (beta)", version="0.1.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins.split(","),
                    allow_methods=["*"], allow_headers=["*"])
-for r in (auth.router, data.router, admin.router, emails.router, reports.router, quality.router):
+for r in (auth.router, data.router, admin.router, emails.router, reports.router, quality.router, mqtt.router):
     app.include_router(r, prefix="/api/v1")
 
 

@@ -1,8 +1,9 @@
 from functools import lru_cache
+from typing import Literal
 from zoneinfo import ZoneInfo
 from datetime import datetime, time
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -63,6 +64,12 @@ class Settings(BaseSettings):
     # Wait at most this long for a scheduled retrieval's slow plants before emailing what arrived.
     email_wait_minutes: int = 45
     cors_origins: str = "http://localhost:5173,http://localhost:8080"
+    bidor_mqtt_host: str = ""
+    bidor_mqtt_port: int = Field(1883, ge=1, le=65535)
+    bidor_mqtt_username: str = ""
+    bidor_mqtt_password: SecretStr = SecretStr("")
+    bidor_mqtt_tls: bool = False
+    bidor_bdns_topic_root: Literal["BDNS", "LSS_BIDOR_DIS/BDNS"] = "BDNS"
 
 
 @lru_cache
@@ -74,6 +81,7 @@ def tz() -> ZoneInfo:
     return ZoneInfo(get_settings().timezone)
 
 
-def now_local() -> datetime:
+def now_local(*, precise: bool = False) -> datetime:
     """Current Malaysia time as a naive datetime (rev5 timestamps carry no offset)."""
-    return datetime.now(tz()).replace(tzinfo=None, microsecond=0)
+    local_time = datetime.now(tz()).replace(tzinfo=None)
+    return local_time if precise else local_time.replace(microsecond=0)

@@ -61,7 +61,10 @@ services:
   # Local mail catcher: every report email lands here instead of real inboxes. Open http://localhost:8025
   mailpit:
     image: axllent/mailpit:v1.33
-    ports: ["8025:8025", "1025:1025"]
+    ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    volumes: [mailpit_data:/data]
     restart: unless-stopped
 
   web:
@@ -80,3 +83,4 @@ services:
 
 volumes:
   dbdata:
+  mailpit_data:

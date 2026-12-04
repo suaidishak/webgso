@@ -3,10 +3,11 @@ import { api } from "../api";
 import { Skeleton } from "../Icon";
 
 type Reading = {
-  topic: string; source: string; station: string; parameter: string;
-  value: number; unit: string; measured_at: string; received_at: string; retained: boolean;
+  topic: string; station: string; parameter: string;
+  value: number | string | null; received_at: string; retained: boolean;
+  unit?: string | null; quality?: Quality; reason?: string;
 };
-type Snapshot = { status: string; last_live_received_at: string | null; rows: Reading[] };
+type Snapshot = { topic: string; status: string; last_live_received_at: string | null; rows: Reading[] };
 
 const STATES: Record<string, { label: string; tone?: string }> = {
   not_configured: { label: "Broker not configured" },
@@ -17,7 +18,6 @@ const STATES: Record<string, { label: string; tone?: string }> = {
   disconnected: { label: "Disconnected", tone: "amber" },
   connection_rejected: { label: "Broker rejected connection", tone: "red" },
   subscription_rejected: { label: "Broker rejected subscriptions", tone: "red" },
-  partial_subscription: { label: "Some topics unavailable", tone: "amber" },
   connected: { label: "Connected · waiting for readings", tone: "amber" },
   retained_only: { label: "Connected · retained readings", tone: "amber" },
   receiving: { label: "Receiving live data", tone: "green" },
@@ -29,37 +29,58 @@ const malaysiaTime = new Intl.DateTimeFormat("en-MY", {
 });
 
 
+const STATIONS = ["MMF1", "MMF2", "MMF3", "MMF4"];
 const PARAMETER_LABELS: Record<string, string> = {
-  total_yield: "Total yield",
-  CO2_reduction: "CO₂ reduction",
-  tree: "Trees",
-  coal: "Coal",
-  total_income: "Total income",
+  amb_temp: "Ambient temperature", barom: "Barometric pressure", ghi: "Global horizontal irradiance",
+  humid: "Humidity", poa: "Plane-of-array irradiance", precip: "Precipitation",
+  pvtemp: "PV module temperature", wd: "Wind direction", ws: "Wind speed",
 };
+const stationLabel = (station: string) => station.replace(/^MMF(\d)$/, "MMF $1");
 
-const SOURCE_LABELS: Record<string, string> = {
-  "LSS_BIDOR_30MW-NEDA": "Bidor NEDA",
-  LSS_BIDOR_DIS: "Bidor DIS",
-  "LSS_BIDOR_DIS/BDNS": "BDNS",
-  BDNS: "BDNS",
-};
 
 const numbers = new Intl.NumberFormat("en-MY", { maximumFractionDigits: 4 });
 const smallNumbers = new Intl.NumberFormat("en-MY", { notation: "scientific", maximumFractionDigits: 3 });
 const formatValue = (value: number) => (value !== 0 && Math.abs(value) < 0.0001 ? smallNumbers : numbers).format(value);
 
-function measuredTime(raw: string) {
-  if (!/(?:GMT|UTC)|Z$|[+-]\d{2}:?\d{2}$/i.test(raw)) return raw;
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? raw : `${malaysiaTime.format(date)} MYT`;
-}
 const parameterLabel = (parameter: string) => PARAMETER_LABELS[parameter] ?? parameter;
-const sourceLabel = (source: string) => SOURCE_LABELS[source] ?? source;
+
+
+
+
+type Quality = "invalid" | "range_issue" | "near_limit" | "within_range" | "unchecked";
+
+const QUALITY_LABELS: Record<Quality, string> = {
+  invalid: "Invalid reading",
+  range_issue: "Out of range",
+  near_limit: "Near limit",
+  within_range: "Within range",
+  unchecked: "No range rule",
+};
+
+function ReadingCell({ reading }: { reading?: Reading }) {
+  if (!reading) return <td className="mqtt-missing"><span aria-label="No reading">—</span></td>;
+
+  const quality = reading.quality ?? "unchecked";
+  const value = typeof reading.value === "number" ? formatValue(reading.value) : reading.value ?? "—";
+  const detail = [
+    reading.value ?? "No value",
+    reading.reason ?? QUALITY_LABELS[quality],
+    `Received ${malaysiaTime.format(new Date(reading.received_at))} MYT`,
+    reading.retained ? "Retained message" : "Stream message",
+  ].join(" · ");
+
+  return (
+    <td className={`mqtt-reading mqtt-${quality}`} title={detail}>
+      <span className="mqtt-value">{value}</span>
+      {quality !== "within_range" && <span className="mqtt-cell-note">{QUALITY_LABELS[quality]}</span>}
+    </td>
+  );
+}
 
 export default function MqttReadings() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
-  const [source, setSource] = useState("");
+  const [station, setStation] = useState("");
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -83,11 +104,14 @@ export default function MqttReadings() {
   }, []);
 
   const rows = snapshot?.rows ?? [];
-  const feeds = [...new Set(rows.map(row => row.source))];
   const term = search.trim().toLowerCase();
-  const visible = rows.filter(row => (!source || row.source === source)
-    && (!term || [row.topic, parameterLabel(row.parameter), sourceLabel(row.source)]
+  const stations = station ? [station] : STATIONS;
+  const visible = rows.filter(row => stations.includes(row.station)
+    && (!term || [row.topic, row.station, stationLabel(row.station), row.parameter, parameterLabel(row.parameter)]
       .some(text => text.toLowerCase().includes(term))));
+  const parameters = [...new Map(visible.map(row => [row.parameter, row.unit]))]
+    .sort(([left], [right]) => parameterLabel(left).localeCompare(parameterLabel(right)));
+  const readings = new Map(visible.map(row => [JSON.stringify([row.station, row.parameter]), row]));
   const status = error ? { label: "Unable to refresh", tone: "amber" }
     : snapshot ? STATES[snapshot.status] : undefined;
   const lastLive = snapshot?.last_live_received_at;
@@ -97,17 +121,17 @@ export default function MqttReadings() {
       <div className="mqtt-header">
         <div>
           <h2 id="mqtt-title">MQTT</h2>
-          <p className="muted small">LSS Bidor · Refreshes every 10 seconds</p>
+          <p className="muted small"><code>{snapshot?.topic ?? "BDNS/MMF"}</code> · Refreshes every 10 seconds</p>
         </div>
         {status && <span role="status" className={`badge mqtt-status ${status.tone ?? ""}`}>{status.label}</span>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
 
-      <section className="mqtt-panel" aria-labelledby="mqtt-readings">
+      <section className="mqtt-panel mqtt-report" aria-labelledby="mqtt-readings">
         <div className="mqtt-panel-top">
           <div>
-            <h3 id="mqtt-readings">Latest readings</h3>
-            {snapshot && <p className="muted small">{visible.length} of {rows.length} topics</p>}
+            <h3 id="mqtt-readings">Latest MMF readings</h3>
+            {snapshot && <p className="muted small">{visible.length} of {rows.length} readings</p>}
           </div>
           {lastLive && <div className="mqtt-live-time">
             <span className="muted small">Last live message</span>
@@ -121,39 +145,46 @@ export default function MqttReadings() {
               value={search} onChange={event => setSearch(event.target.value)} />
           </label>
           <label className="field">
-            <span>Source</span>
-            <select aria-label="MQTT source" value={source} onChange={event => setSource(event.target.value)}>
-              <option value="">All sources</option>
-              {feeds.map(feed => <option key={feed} value={feed}>{sourceLabel(feed)}</option>)}
+            <span>MMF station</span>
+            <select aria-label="MMF station" value={station} onChange={event => setStation(event.target.value)}>
+              <option value="">All stations</option>
+              {STATIONS.map(id => <option key={id} value={id}>{stationLabel(id)}</option>)}
             </select>
           </label>
         </div>
+        <div className="mqtt-quality-legend" aria-label="Reading quality">
+          <span className="mqtt-range_issue">Out of range / invalid</span>
+          <span className="mqtt-near_limit">Near limit</span>
+          <span className="mqtt-within_range">Within range</span>
+        </div>
         {!snapshot && !error ? <div className="mqtt-loading"><Skeleton rows={5} /></div> : (
-          <div className="table-wrap mqtt-readings">
-            <table aria-labelledby="mqtt-readings">
-              <thead><tr><th scope="col">Parameter</th><th scope="col" className="mqtt-number">Value</th>
-                <th scope="col">Source / station</th><th scope="col">Measured at</th>
-                <th scope="col">Received (MYT)</th><th scope="col">Message</th></tr></thead>
-              <tbody>
-                {visible.map(row => (
-                  <tr key={row.topic}>
-                    <td title={row.topic}><strong>{parameterLabel(row.parameter)}</strong>
-                      {parameterLabel(row.parameter) !== row.parameter && <code className="mqtt-detail">{row.parameter}</code>}</td>
-                    <td className="mqtt-number"><strong className="mqtt-value" title={String(row.value)}>{formatValue(row.value)}</strong>
-                      {row.unit && <span className="mqtt-detail">{row.unit}</span>}</td>
-                    <td><strong title={row.source}>{sourceLabel(row.source)}</strong>
-                      {row.station && <span className="mqtt-detail">{row.station}</span>}</td>
-                    <td className="mqtt-time" title={row.measured_at}>{measuredTime(row.measured_at)}</td>
-                    <td className="mqtt-time"><time dateTime={row.received_at}>{malaysiaTime.format(new Date(row.received_at))}</time></td>
-                    <td><span className={`badge ${row.retained ? "amber" : ""}`}>{row.retained ? "Retained" : "Stream"}</span></td>
-                  </tr>
-                ))}
-                {!visible.length && <tr><td className="mqtt-empty muted" colSpan={6}>
-                  {rows.length ? "No readings match the selected source or search." : "No MQTT readings received yet."}
-                </td></tr>}
-              </tbody>
-            </table>
-          </div>
+          parameters.length ? (
+            <div className="table-wrap mqtt-readings" tabIndex={0} role="region" aria-labelledby="mqtt-readings">
+              <table aria-labelledby="mqtt-readings">
+                <thead><tr>
+                  <th scope="col">MMF station</th>
+                  {parameters.map(([parameter, unit]) => (
+                    <th scope="col" key={parameter} title={parameter}>
+                      {parameterLabel(parameter)}
+                      {unit && <span className="mqtt-detail">{unit}</span>}
+                    </th>
+                  ))}
+                </tr></thead>
+                <tbody>
+                  {stations.map(id => (
+                    <tr key={id}>
+                      <th scope="row">{stationLabel(id)}</th>
+                      {parameters.map(([parameter]) => (
+                        <ReadingCell key={parameter} reading={readings.get(JSON.stringify([id, parameter]))} />
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <p className="muted mqtt-report-empty">
+            {term ? "No readings match your search." : "No readings received yet."}
+          </p>
         )}
       </section>
     </section>

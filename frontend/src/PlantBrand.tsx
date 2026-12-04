@@ -6,6 +6,10 @@ const defaultBrands = new Map([
   ["kmls", { name: "Cypark", logo: "/brand/plants/cypark.png" }],
   ["mals", { name: "Malakoff", logo: "/brand/plants/malakoff.png" }],
 ]);
+export function plantBrandName(mnemonic: string | undefined) {
+  return mnemonic ? defaultBrands.get(mnemonic)?.name : undefined;
+}
+
 const formats = ["image/png", "image/jpeg", "image/webp"];
 type Logo = { logo: string | null };
 

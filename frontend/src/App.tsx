@@ -15,7 +15,7 @@ import Reports from "./pages/Reports";
 import DataQuality from "./pages/DataQuality";
 import { EmailLog, RecipientLists } from "./pages/Recipients";
 import Icon from "./Icon";
-import { GsoMark, PlantMark } from "./PlantBrand";
+import { GsoMark, PlantMark, plantBrandName } from "./PlantBrand";
 import { invalidatePlantIndex } from "./components";
 import Tour, { HelpMenu } from "./Tour";
 
@@ -109,7 +109,7 @@ export default function App() {
   const isSuper = user.role === "super_admin";
   const isGso = isAdmin;
   const organisation = user.organisation?.trim();
-  const companyName = !organisation || organisation.toLowerCase() === "sae" ? "SAE Malaysia" : organisation;
+  const accountCompany = !organisation || organisation.toLowerCase() === "sae" ? "SAE Malaysia" : organisation;
   const [, page, arg, sub, sub2, sub3] = path.split("/");
 
   const assignedPlants = user.plants?.map(plant => plant.toLowerCase()) ?? [];
@@ -117,6 +117,7 @@ export default function App() {
   const brandPlant = assignedPlants.length === 1 ? assignedPlants[0]
     : requestedPlant && assignedPlants.includes(requestedPlant) ? requestedPlant : undefined;
   const logoPlant = user.role === "plant_user" ? brandPlant : undefined;
+  const companyName = plantBrandName(logoPlant) ?? accountCompany;
 
   let body;
   if (page === "plant" && arg) body = <PlantPage mnem={arg} user={user} />;

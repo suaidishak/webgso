@@ -31,6 +31,13 @@ log = logging.getLogger("gso.poller")
 
 _limits: dict = {}  # per event loop: the global and per-host semaphores and the shared HTTP client
 
+# AJNS and AJES are published as IP URLs, but their certificate identifies this DNS name.
+TLS_SERVER_NAMES = {
+    "124.217.248.130:8090": "enthuws.com.my",
+    "124.217.248.130:8091": "enthuws.com.my",
+}
+
+
 
 def _state() -> dict:
     """Concurrency limits and one pooled HTTP client, created lazily for the running event loop.
@@ -74,7 +81,10 @@ async def fetch(url: str, timeout_s: int, retries: int, backoff_s: int,
     Auth values never reach the result. A SOAP Fault (HTTP 500 with a Fault body) is an answer, not
     an outage, so it is not retried."""
     secret = next(iter({**(auth_headers or {}), **(auth_params or {})}.values()), None)
-    host = urlparse(url).netloc
+    origin = urlparse(url)
+    host = origin.netloc
+    tls_name = TLS_SERVER_NAMES.get(host) if origin.scheme == "https" else None
+    extensions = {"sni_hostname": tls_name} if tls_name else None
     last: dict = {}
     for attempt in range(1, retries + 2):
         t0 = _time.monotonic()
@@ -85,10 +95,10 @@ async def fetch(url: str, timeout_s: int, retries: int, backoff_s: int,
                 if soap_body is not None:
                     resp = await st["client"].post(url, params=auth_params or None, content=soap_body,
                                                    headers={**(soap_headers or {}), **(auth_headers or {})},
-                                                   timeout=timeout_s)
+                                                   timeout=timeout_s, extensions=extensions)
                 else:
                     resp = await st["client"].get(url, params=auth_params or None, headers=auth_headers or None,
-                                                  timeout=timeout_s)
+                                                  timeout=timeout_s, extensions=extensions)
             last = {"status": resp.status_code, "content": resp.content,
                     "latency_ms": int((_time.monotonic() - t0) * 1000), "error": None, "tries": attempt}
             if resp.status_code < 500 or (soap_body is not None and soap.looks_like_fault(resp.content)):

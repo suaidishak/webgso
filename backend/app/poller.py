@@ -129,7 +129,13 @@ async def poll_endpoint(plant_id: int, category: str, *, scheduled_for: datetime
         body = sh = None
         if sp:
             wsse = (plant.auth_param_name or "", key or "") if plant.auth_method == "wsse" and key else None
-            body = soap.envelope(sp["operation"], sp["namespace"], sp["version"], mnemonic, wsse)
+            if sp.get("url"):
+                url = sp["url"]
+                username = plant.auth_param_name if plant.auth_method in ("basic", "wsse") else None
+                body = soap.envision_envelope(sp["operation"], username, key)
+                headers, params = {}, {}
+            else:
+                body = soap.envelope(sp["operation"], sp["namespace"], sp["version"], mnemonic, wsse)
             sh = soap.request_headers(sp["version"], sp["action"])
 
     started = now_local()
@@ -144,8 +150,8 @@ async def poll_endpoint(plant_id: int, category: str, *, scheduled_for: datetime
         await s.flush()
 
         flags: list[v.Flag] = []
-        # A SOAP Fault comes as HTTP 500 with a Fault body: land it and report the Fault itself.
-        fault = sp is not None and res["status"] == 500 and soap.looks_like_fault(res["content"])
+        # Some SOAP gateways return faults as HTTP 4xx. Store the fault so the operator can inspect it.
+        fault = sp is not None and res["status"] is not None and res["status"] >= 400 and soap.looks_like_fault(res["content"])
         if res["status"] is None:
             flags.append(v.Flag("HTTP_DOWN", v.MAJOR, f"No response: {res['error']}"))
         elif res["status"] != 200 and not fault:

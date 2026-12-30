@@ -36,6 +36,16 @@ NS_WSU = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-uti
 PW_TEXT = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText"
 NS_XSI = "http://www.w3.org/2001/XMLSchema-instance"
 DEFAULT_NAMESPACE = "urn:gso:lss:ws:v1"
+ENVISION_NAMESPACE = "malaysia.solarfc.webservice"
+ENVISION_ERS_SOAP = "https://kong-eu1.envisioniot.com/ers-forecast/soap"
+ENVISION_ERS_WSDL = "https://kong-eu1.envisioniot.com/ers-forecast/wsdl"
+ENVISION_MAS_SOAP = "https://kong-eu1.envisioniot.com/mas-forecast/soap"
+ENVISION_MAS_WSDL = "https://kong-eu1.envisioniot.com/mas-forecast/wsdl"
+ENVISION_FORECAST_OPERATIONS = {
+    "dayahead": "DayAhead",
+    "weekahead": "WeekAhead",
+    "fourmonthsahead": "FourMonthsAhead",
+}
 
 # Default operation per plant API under the GSO SOAP profile (admins can override each one).
 DEFAULT_OPERATIONS = {
@@ -60,7 +70,22 @@ def is_numeric_key(k: str) -> bool:
 # ---------------------------------------------------------------- request
 def profile(ep) -> dict | None:
     """An endpoint's SOAP settings with GSO SOAP profile defaults filled in, or None for REST."""
-    if ep is None or ep.protocol != "soap":
+    if ep is None:
+        return None
+    url = getattr(ep, "url", None)
+    service = {
+        ENVISION_ERS_SOAP: ENVISION_ERS_SOAP,
+        ENVISION_ERS_WSDL: ENVISION_ERS_SOAP,
+        ENVISION_MAS_SOAP: ENVISION_MAS_SOAP,
+        ENVISION_MAS_WSDL: ENVISION_MAS_SOAP,
+    }.get(url)
+    operation = ENVISION_FORECAST_OPERATIONS.get(ep.category)
+    if ep.category == "mmf" and service == ENVISION_ERS_SOAP:
+        operation = "MMF"
+    if service and operation:
+        return {"operation": operation, "action": operation, "version": "1.1",
+                "namespace": ENVISION_NAMESPACE, "url": service}
+    if ep.protocol != "soap":
         return None
     op = ep.soap_operation or DEFAULT_OPERATIONS.get(ep.category, "")
     return {"operation": op, "action": ep.soap_action if ep.soap_action is not None else f"{DEFAULT_NAMESPACE}/{op}",
@@ -83,6 +108,16 @@ def envelope(operation: str, namespace: str | None, version: str, mnemonic: str,
             f'<soap:Envelope xmlns:soap="{env_ns}" xmlns:gso="{escape(ns)}">{header}'
             f'<soap:Body><gso:{operation}><gso:PlantName>{escape(mnemonic)}</gso:PlantName></gso:{operation}>'
             f'</soap:Body></soap:Envelope>').encode()
+
+
+def envision_envelope(operation: str, username: str | None, password: str | None) -> bytes:
+    credentials = (
+        f"<userName>{escape(username)}</userName><password>{escape(password)}</password>"
+        if username and password else ""
+    )
+    return (f'<soap:Envelope xmlns:soap="{NS_SOAP11}"><soap:Body>'
+            f'<{operation} xmlns="{ENVISION_NAMESPACE}">{credentials}</{operation}>'
+            '</soap:Body></soap:Envelope>').encode()
 
 
 def request_headers(version: str, action: str | None) -> dict:
@@ -286,6 +321,75 @@ def _fault_info(f: Node) -> dict:
     return {"code": code, "reason": reason, "detail": detail}
 
 
+def _envision_mmf_payload(payload: Node, ptr: dict[int, str]) -> dict | None:
+    result = _child(payload, "MMFResult")
+    array = _child(result, "MMFArray") if result is not None else None
+    if result is None or array is None:
+        return None
+
+    root_path = "/MMFResponse"
+    readings_path = f"{root_path}/MMFData"
+    ptr[id(result)] = root_path
+    ptr[id(array)] = readings_path
+    rows = []
+    fields = {"MeasurementTime": "Time", "ResultParameter": "Parameter"}
+    for reading in array.children:
+        if reading.local != "MMFParameter":
+            continue
+        path = f"{readings_path}/{len(rows)}"
+        ptr[id(reading)] = path
+        row = {}
+        for child in reading.children:
+            field = fields.get(child.local, child.local)
+            ptr[id(child)] = f"{path}/{field}"
+            row[field] = to_json(child)
+        rows.append(row)
+
+    description = _child(result, "PlantDescription")
+    if description is not None:
+        ptr[id(description)] = f"{root_path}/PlantName"
+    return {"MMFResponse": {"PlantName": description.text.strip() if description else None, "MMFData": rows}}
+
+
+def _envision_forecast_payload(result: Node, intervals: Node, operation: str, ptr: dict[int, str]) -> dict:
+    root_path = "/ForecastResponse"
+    data_path = f"{root_path}/ForecastData"
+    ptr[id(result)] = root_path
+    ptr[id(intervals)] = data_path
+    description = _child(result, "PlantDescription")
+    if description is not None:
+        ptr[id(description)] = f"{root_path}/PlantName"
+    rows = []
+    for interval in intervals.children:
+        if interval.local != "PlantForecastIntervalNode":
+            continue
+        path = f"{data_path}/{len(rows)}"
+        ptr[id(interval)] = path
+        row = {}
+        for source, field in (("IntervalStartTime", "StartTime"), ("IntervalEndTime", "EndTime")):
+            node = _child(interval, source)
+            if node is not None:
+                ptr[id(node)] = f"{path}/{field}"
+                row[field] = to_json(node)
+        forecast = _child(interval, "Forecast")
+        if forecast is not None:
+            power = [node for node in forecast.children if node.local == "PlantForecastNode"
+                     and (unit := _child(node, "ValueUnit")) is not None and unit.text.strip().upper() == "MW"]
+            if len(power) == 1:
+                unit = _child(power[0], "ValueUnit")
+                value = _child(power[0], "ForecastValue")
+                error = _child(power[0], "DataErrorCode")
+                ptr[id(unit)] = f"{path}/Unit"
+                row["Unit"] = unit.text.strip()
+                if value is not None:
+                    ptr[id(value)] = f"{path}/ForecastValue"
+                    if error is None or error.text.strip() in ("", "0"):
+                        row["ForecastValue"] = to_json(value)
+        rows.append(row)
+    return {"ForecastResponse": {"PlantName": description.text.strip() if description else None,
+                                 "ForecastCategory": operation, "ForecastData": rows}}
+
+
 def convert(content: bytes, operation: str | None, namespace: str | None, version: str | None) -> SoapResult:
     r = SoapResult()
 
@@ -331,8 +435,23 @@ def convert(content: bytes, operation: str | None, namespace: str | None, versio
         if payload.ns != ns:
             flag("SOAP_NAMESPACE", v.MINOR, f"Reply namespace is '{payload.ns or 'none'}', expected '{ns}'",
                  {"served": payload.ns, "expected": ns}, paths=[P_OP])
-        val = to_json(payload)
-        r.body = val if isinstance(val, dict) else {payload.local: val}
+        if operation == "MMF" and namespace == ENVISION_NAMESPACE and payload.local == "MMFResponse":
+            r.body = _envision_mmf_payload(payload, ptr)
+            if r.body is None:
+                flag("MMF_SHAPE", v.MAJOR, "Envision SOAP response is missing MMFResult or MMFArray", paths=[P_OP])
+        elif namespace == ENVISION_NAMESPACE and operation in ENVISION_FORECAST_OPERATIONS.values():
+            result = _child(payload, f"{operation}Result") if payload.local == f"{operation}Response" else None
+            intervals = _child(result, "PlantForecastIntervals") if result is not None else None
+            error = _child(result, "ErrorCode") if result is not None else None
+            if error is not None and error.text.strip() not in ("", "0"):
+                flag("SOAP_PROVIDER_ERROR", v.MAJOR, "Envision returned a forecast error", paths=[P_OP])
+            elif result is None or intervals is None:
+                flag("FORECAST_SHAPE", v.MAJOR, "Envision SOAP response is missing forecast intervals", paths=[P_OP])
+            else:
+                r.body = _envision_forecast_payload(result, intervals, operation, ptr)
+        else:
+            val = to_json(payload)
+            r.body = val if isinstance(val, dict) else {payload.local: val}
     _lines(root, ptr, P_ENVELOPE, 0, lines)
     r.lines = lines
     return r

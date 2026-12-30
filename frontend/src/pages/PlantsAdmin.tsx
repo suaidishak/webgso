@@ -547,6 +547,8 @@ export function PlantForm({ mnem }: { mnem?: string }) {
   const [wsdl, setWsdl] = useState("");
   const [wsdlBusy, setWsdlBusy] = useState(false);
   const [wsdlMsg, setWsdlMsg] = useState("");
+  const [detecting, setDetecting] = useState(false);
+  const [detection, setDetection] = useState<Record<string, { url: string; message: string }>>({});
   const { tests, test, err: testErr } = useTests();
   const index = usePlantIndex();
   const regions = [...new Set((index || []).map(p => p.region).filter(Boolean) as string[])].sort();
@@ -576,6 +578,39 @@ export function PlantForm({ mnem }: { mnem?: string }) {
     if (!b || !m) { setErr("Enter the mnemonic and a base URL first"); return; }
     setErr("");
     set("endpoints", f.endpoints.map((e: Endpoint) => ({ ...e, url: `${b}/${m}/${DEFAULT_PATHS[e.category]}` })));
+  };
+
+  const detectProtocols = async (endpoints: Endpoint[]) => {
+    setDetecting(true);
+    setDetection({});
+    try {
+      // Probe sequentially to keep the load bounded when several APIs share one plant host.
+      for (const endpoint of endpoints) {
+        const url = endpoint.url.trim();
+        if (!url) continue;
+        try {
+          const result = await api<{ settings?: Partial<Endpoint>; message: string }>("/admin/endpoints/detect-protocol", {
+            method: "POST", body: { url, category: endpoint.category },
+          });
+          const settings = result.settings;
+          if (settings) {
+            setF((current: any) => ({
+              ...current,
+              endpoints: current.endpoints.map((row: Endpoint) =>
+                row === endpoint
+                  ? { ...row, ...settings } : row),
+            }));
+          }
+          setDetection(current => ({
+            ...current, [endpoint.category]: { url: settings?.url ?? url, message: result.message },
+          }));
+        } catch (e) {
+          setDetection(current => ({
+            ...current, [endpoint.category]: { url, message: e instanceof Error ? e.message : "Needs review." },
+          }));
+        }
+      }
+    } finally { setDetecting(false); }
   };
 
   // Read the plant's WSDL and set every API whose operation it recognises to SOAP with those settings.
@@ -613,7 +648,7 @@ export function PlantForm({ mnem }: { mnem?: string }) {
       auth_method: f.auth_method, auth_param_name: f.auth_method === "none" ? null : (f.auth_param_name.trim() || null),
       endpoints: f.endpoints.filter((e: Endpoint) => e.url.trim()).map((e: Endpoint) => ({
         category: e.category, url: e.url.trim(), enabled: e.enabled, note: e.note, protocol: e.protocol || "rest",
-        ...(e.protocol === "soap" ? { soap_operation: e.soap_operation || null, soap_action: e.soap_action || null,
+        ...(e.protocol === "soap" ? { soap_operation: e.soap_operation || null, soap_action: e.soap_action ?? null,
           soap_version: e.soap_version || "1.1", soap_namespace: e.soap_namespace || null } : {}) })),
     };
     if (f.auth_method === "none") body.api_key = f.has_api_key ? "" : null;
@@ -703,7 +738,12 @@ export function PlantForm({ mnem }: { mnem?: string }) {
         </section>
 
         <section className="card wide">
-          <h3>Endpoints</h3>
+          <div className="title-row">
+            <h3>Endpoints</h3>
+            <button type="button" className="ghost small-btn" disabled={saving || detecting || !f.endpoints.some((e: Endpoint) => e.url.trim())}
+              onClick={() => detectProtocols(f.endpoints)}>{detecting ? <><Spinner />Detecting…</> : "Auto-detect all"}</button>
+          </div>
+          <p className="muted small">Auto-detect checks the URL for REST data or a SOAP WSDL without using saved credentials. Review the result and save.</p>
           <div className="inline base">
             <input aria-label="Base URL" placeholder="Base URL, e.g. https://ws3.gedine.work" value={base} onChange={e => setBase(e.target.value)} />
             <button type="button" className="ghost" onClick={fillFromBase}>Fill all from base URL</button>
@@ -721,13 +761,18 @@ export function PlantForm({ mnem }: { mnem?: string }) {
               <tr key={e.category}>
                 <td><b>{CAT_LABEL[e.category]}</b></td>
                 <td><select aria-label={`${CAT_LABEL[e.category]} protocol`} value={e.protocol || "rest"} onChange={x => setEp(i, "protocol", x.target.value)}>
-                  <option value="rest">REST</option><option value="soap">SOAP</option></select></td>
+                  <option value="rest">REST</option><option value="soap">SOAP</option></select>
+                  <button type="button" className="ghost small-btn" aria-label={`Auto-detect ${CAT_LABEL[e.category]}`}
+                    disabled={saving || detecting || !e.url.trim()} onClick={() => detectProtocols([e])}>Auto-detect</button>
+                  {detection[e.category]?.url === e.url.trim() && (
+                    <div className="small muted" role="status">{detection[e.category].message}</div>
+                  )}</td>
                 <td><input className="url" aria-label={`${CAT_LABEL[e.category]} ${e.protocol === "soap" ? "service URL" : "URL"}`} value={e.url}
                   placeholder={e.protocol === "soap" ? "https://…/Service.svc (service address)" : `https://…/${f.mnemonic.toLowerCase() || "mnem"}/${DEFAULT_PATHS[e.category]}`}
                   onChange={x => setEp(i, "url", x.target.value)} />
                   {e.protocol === "soap" && <div className="soap-fields small">
                     <label className="field">Operation<input value={e.soap_operation ?? ""} placeholder={SOAP_OPS[e.category]} onChange={x => setEp(i, "soap_operation", x.target.value)} /></label>
-                    <label className="field">SOAPAction<input value={e.soap_action ?? ""} placeholder={`${e.soap_namespace || SOAP_NS}/${e.soap_operation || SOAP_OPS[e.category]}`} onChange={x => setEp(i, "soap_action", x.target.value)} /></label>
+                    <label className="field">SOAPAction<input value={e.soap_action ?? ""} placeholder={`${e.soap_namespace || SOAP_NS}/${e.soap_operation || SOAP_OPS[e.category]}`} onChange={x => setEp(i, "soap_action", x.target.value || null)} /></label>
                     <label className="field">SOAP version<select value={e.soap_version || "1.1"} onChange={x => setEp(i, "soap_version", x.target.value)}><option value="1.1">1.1</option><option value="1.2">1.2</option></select></label>
                     <label className="field">Namespace<input value={e.soap_namespace ?? ""} placeholder={SOAP_NS} onChange={x => setEp(i, "soap_namespace", x.target.value)} /></label>
                   </div>}</td>
@@ -745,7 +790,7 @@ export function PlantForm({ mnem }: { mnem?: string }) {
       </div>
       {err && <div className="error" role="alert">{err}</div>}
       <div className="actions bar">
-        <button onClick={save} disabled={saving}>{saving ? <><Spinner />Saving…</> : editing ? "Save changes" : "Add plant"}</button>
+        <button onClick={save} disabled={saving || detecting}>{saving ? <><Spinner />Saving…</> : editing ? "Save changes" : "Add plant"}</button>
         {editing && <button className="ghost" onClick={() => test(mnem!, savedCats)} disabled={testing || !savedCats.length}>{testing ? <><Spinner />Testing…</> : "Test all endpoints"}</button>}
         <a className="button ghost" href="#/admin/plants">Cancel</a>
       </div>

@@ -27,7 +27,7 @@ from ..models import (
     PollRun, PollSchedule, PollSwitch, RecipientList,
     PlantLogo, ScheduleRun, UserPlantAccess,
 )
-from .. import simulated, soap
+from .. import protocol_detection, simulated, soap
 from ..plant_keys import encrypt, hint as key_hint
 from ..plant_logos import MAX_UPLOAD_BYTES, logo_source, normalize_logo
 from ..poller import poll_endpoint
@@ -1150,6 +1150,20 @@ async def update_deadline(did: int, body: DeadlineIn, admin: AppUser = Depends(r
 # ---------------------------------------------------------------- SOAP and simulated plants
 class WsdlIn(BaseModel):
     url: str = Field(pattern=r"^https?://\S+$", max_length=500)
+
+
+class ProtocolProbeIn(WsdlIn):
+    category: Literal["rolling", "dayahead", "weekahead", "fourmonthsahead", "mmf"]
+
+
+@router.post("/endpoints/detect-protocol")
+async def detect_protocol(body: ProtocolProbeIn, admin: AppUser = Depends(require_admin)):
+    try:
+        return await protocol_detection.detect(body.url, body.category)
+    except protocol_detection.ProbeError as e:
+        return {"protocol": None, "message": str(e)}
+    except (httpx.HTTPError, ValueError, OSError, TimeoutError):
+        return {"protocol": None, "message": "Needs review. The endpoint could not be reached securely."}
 
 
 @router.post("/soap/wsdl")

@@ -127,12 +127,15 @@ async def poll_endpoint(plant_id: int, category: str, *, scheduled_for: datetime
         headers, params = auth_parts(plant.auth_method, plant.auth_param_name, key)
         sp = soap.profile(ep)
         body = sh = None
+        source_plant_name = None
         if sp:
             wsse = (plant.auth_param_name or "", key or "") if plant.auth_method == "wsse" and key else None
             if sp.get("url"):
                 url = sp["url"]
                 username = plant.auth_param_name if plant.auth_method in ("basic", "wsse") else None
                 body = soap.envision_envelope(sp["operation"], username, key)
+                # Envision can return the plant-specific login as PlantDescription.
+                source_plant_name = username if key else None
                 headers, params = {}, {}
             else:
                 body = soap.envelope(sp["operation"], sp["namespace"], sp["version"], mnemonic, wsse)
@@ -160,7 +163,7 @@ async def poll_endpoint(plant_id: int, category: str, *, scheduled_for: datetime
 
         if res["content"] is not None and (res["status"] == 200 or fault):
             flags += await _ingest(s, attempt, plant_id, category, mnemonic, capacity, stations,
-                                   res["content"], started, sp)
+                                   res["content"], started, sp, source_plant_name=source_plant_name)
 
         attempt.major_flags = sum(f.severity == v.MAJOR for f in flags)
         attempt.minor_flags = sum(f.severity == v.MINOR for f in flags)
@@ -177,7 +180,7 @@ async def poll_endpoint(plant_id: int, category: str, *, scheduled_for: datetime
 
 async def _ingest(s: AsyncSession, attempt: PollAttempt, plant_id: int, category: str, mnemonic: str,
                   capacity: float | None, stations: int | None, content: bytes, now: datetime,
-                  sp: dict | None = None) -> list[v.Flag]:
+                  sp: dict | None = None, *, source_plant_name: str | None = None) -> list[v.Flag]:
     digest = hashlib.sha256(content).hexdigest()
     # body_text keeps the response exactly as sent (JSONB re-orders keys); body is the queryable copy.
     # For SOAP, body_text is the XML and body the payload converted to the rev5 JSON shape.
@@ -210,17 +213,20 @@ async def _ingest(s: AsyncSession, attempt: PollAttempt, plant_id: int, category
     if sp and (body is None or any(f.severity == v.MAJOR for f in pre)):
         return pre  # unreadable XML, not a SOAP envelope, or a SOAP Fault: nothing to validate
     if body is None:
+        if category == "mmf" and attempt.url == soap.ENVISION_MAS_WSDL:
+            return [v.Flag("MMF_ENDPOINT", v.MAJOR,
+                           "The MAS forecast WSDL provides no MMF operation. Configure the plant's MMF data URL.")]
         return [v.Flag("JSON_INVALID", v.MAJOR, "Response body is not valid JSON")]
 
     if category == "mmf":
-        r = v.validate_mmf(body, mnemonic, now, stations)
+        r = v.validate_mmf(body, mnemonic, now, stations, source_plant_name=source_plant_name)
         if r.values:
             s.add_all(MmfReading(plant_id=plant_id, poll_attempt_id=attempt.id, station_no=x.station_no,
                                  parameter=x.parameter, measured_at=x.measured_at, value=x.value, unit=x.unit,
                                  retrieved_at=now, is_standard=x.is_standard) for x in r.values)
         return pre + r.flags
 
-    r = v.validate_forecast(body, category, mnemonic, now, capacity)
+    r = v.validate_forecast(body, category, mnemonic, now, capacity, source_plant_name=source_plant_name)
     if not changed:
         # Same content as before: no new snapshot, but stale rolling data is itself a finding.
         if category == "rolling":

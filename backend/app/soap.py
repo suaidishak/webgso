@@ -41,6 +41,7 @@ ENVISION_ERS_SOAP = "https://kong-eu1.envisioniot.com/ers-forecast/soap"
 ENVISION_ERS_WSDL = "https://kong-eu1.envisioniot.com/ers-forecast/wsdl"
 ENVISION_MAS_SOAP = "https://kong-eu1.envisioniot.com/mas-forecast/soap"
 ENVISION_MAS_WSDL = "https://kong-eu1.envisioniot.com/mas-forecast/wsdl"
+ENVISION_MAS_ROLLING = "ActivePowerProduction"
 ENVISION_FORECAST_OPERATIONS = {
     "dayahead": "DayAhead",
     "weekahead": "WeekAhead",
@@ -80,6 +81,8 @@ def profile(ep) -> dict | None:
         ENVISION_MAS_WSDL: ENVISION_MAS_SOAP,
     }.get(url)
     operation = ENVISION_FORECAST_OPERATIONS.get(ep.category)
+    if ep.category == "rolling" and service == ENVISION_MAS_SOAP:
+        operation = ENVISION_MAS_ROLLING
     if ep.category == "mmf" and service == ENVISION_ERS_SOAP:
         operation = "MMF"
     if service and operation:
@@ -386,8 +389,9 @@ def _envision_forecast_payload(result: Node, intervals: Node, operation: str, pt
                     if error is None or error.text.strip() in ("", "0"):
                         row["ForecastValue"] = to_json(value)
         rows.append(row)
+    category = "Rolling" if operation == ENVISION_MAS_ROLLING else operation
     return {"ForecastResponse": {"PlantName": description.text.strip() if description else None,
-                                 "ForecastCategory": operation, "ForecastData": rows}}
+                                 "ForecastCategory": category, "ForecastData": rows}}
 
 
 def convert(content: bytes, operation: str | None, namespace: str | None, version: str | None) -> SoapResult:
@@ -439,7 +443,9 @@ def convert(content: bytes, operation: str | None, namespace: str | None, versio
             r.body = _envision_mmf_payload(payload, ptr)
             if r.body is None:
                 flag("MMF_SHAPE", v.MAJOR, "Envision SOAP response is missing MMFResult or MMFArray", paths=[P_OP])
-        elif namespace == ENVISION_NAMESPACE and operation in ENVISION_FORECAST_OPERATIONS.values():
+        elif namespace == ENVISION_NAMESPACE and (
+            operation == ENVISION_MAS_ROLLING or operation in ENVISION_FORECAST_OPERATIONS.values()
+        ):
             result = _child(payload, f"{operation}Result") if payload.local == f"{operation}Response" else None
             intervals = _child(result, "PlantForecastIntervals") if result is not None else None
             error = _child(result, "ErrorCode") if result is not None else None
@@ -465,6 +471,8 @@ NS_WSDL_SOAP12 = "http://schemas.xmlsoap.org/wsdl/soap12/"
 
 def guess_category(op: str) -> str | None:
     o = op.lower()
+    if o == ENVISION_MAS_ROLLING.lower():
+        return "rolling"
     for cat, key in (("fourmonthsahead", "fourmonth"), ("weekahead", "week"), ("dayahead", "day"),
                      ("rolling", "rolling"), ("mmf", "mmf")):
         if key in o:

@@ -221,7 +221,7 @@ def ptr(*parts) -> str:
 
 
 def validate_forecast(body, category: str, mnemonic: str, retrieved_at: datetime,
-                      capacity_mw: float | None = None) -> ForecastResult:
+                      capacity_mw: float | None = None, *, source_plant_name: str | None = None) -> ForecastResult:
     """Every flag carries `paths`: JSON Pointers to the exact places in the body that caused it."""
     r = ForecastResult()
 
@@ -256,7 +256,8 @@ def validate_forecast(body, category: str, mnemonic: str, retrieved_at: datetime
     name = root.get("PlantName")
     if isinstance(name, str):
         if name.strip().lower() != mnemonic.lower():
-            flag("PLANT_NAME", MAJOR, f"PlantName '{name}' does not match '{mnemonic}'", paths=[ptr(rk, "PlantName")])
+            if not source_plant_name or name.strip().casefold() != source_plant_name.strip().casefold():
+                flag("PLANT_NAME", MAJOR, f"PlantName '{name}' does not match '{mnemonic}'", paths=[ptr(rk, "PlantName")])
         elif name != mnemonic.lower():
             flag("PLANT_NAME_CASE", MINOR, f"PlantName '{name}' should be lowercase '{mnemonic.lower()}'",
                  paths=[ptr(rk, "PlantName")])
@@ -430,7 +431,7 @@ def mmf_range_fields(parameter: str, value: float | None, unit: str | None) -> d
 
 
 def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
-                 expected_stations: int | None = None) -> MmfResult:
+                 expected_stations: int | None = None, *, source_plant_name: str | None = None) -> MmfResult:
     r = MmfResult()
 
     def flag(rule, sev, msg, detail=None, paths=None):
@@ -449,7 +450,8 @@ def validate_mmf(body, mnemonic: str, retrieved_at: datetime,
     if not isinstance(name, str):
         flag("KEY_MISSING", MINOR, "Missing key 'PlantName'", paths=["/MMFResponse"])
     elif name.strip().lower() != mnemonic.lower():
-        flag("PLANT_NAME", MAJOR, f"PlantName '{name}' does not match '{mnemonic}'", paths=["/MMFResponse/PlantName"])
+        if not source_plant_name or name.strip().casefold() != source_plant_name.strip().casefold():
+            flag("PLANT_NAME", MAJOR, f"PlantName '{name}' does not match '{mnemonic}'", paths=["/MMFResponse/PlantName"])
     elif name != mnemonic.lower():
         flag("PLANT_NAME_CASE", MINOR, f"PlantName '{name}' should be lowercase '{mnemonic.lower()}'",
              paths=["/MMFResponse/PlantName"])
